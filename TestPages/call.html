@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Test call</title>
+<style>body{font:15px -apple-system;margin:40px}button{font-size:15px;margin:4px;padding:8px 14px}video{width:320px;background:#222;display:inline-block;margin:12px 8px 0 0}pre{background:#f3f3f3;padding:10px;white-space:pre-wrap}</style></head>
+<body><h1>Test call</h1>
+<p>Joining also opens a WebRTC connection looped back to this page, like a real call. Use the tab's call row in Skoll's sidebar to mute, stop sharing or leave.</p>
+<button id="mic">Join with microphone</button>
+<button id="both">Join with camera and microphone</button>
+<button id="share">Share screen</button>
+<button id="leave">Leave (page's own button)</button>
+<div><video id="v" autoplay muted playsinline></video><video id="s" autoplay muted playsinline></video></div>
+<pre id="log"></pre>
+<script>
+let stream = null, screen = null, pcs = [];
+const log = (m) => { document.getElementById('log').textContent += new Date().toLocaleTimeString() + '  ' + m + "\n"; };
+log('page loaded · getDisplayMedia available: ' + !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia));
+
+async function connect(tracks) {
+  // Loopback "call": a sends to b, so there is a negotiated peer connection to leave.
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  pcs = [a, b];
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+  a.onconnectionstatechange = () => log('connection: ' + a.connectionState);
+  for (const t of tracks) a.addTrack(t);
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+}
+async function join(video) {
+  log('requesting ' + (video ? 'camera and mic' : 'mic'));
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+    document.getElementById('v').srcObject = stream;
+    log('joined: ' + stream.getTracks().map(t => t.kind).join(', '));
+    await connect(stream.getTracks());
+  } catch (e) { log('error: ' + e.name + ' ' + e.message); }
+}
+document.getElementById('mic').onclick = () => join(false);
+document.getElementById('both').onclick = () => join(true);
+document.getElementById('share').onclick = async () => {
+  log('requesting screen');
+  try {
+    screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    document.getElementById('s').srcObject = screen;
+    screen.getVideoTracks()[0].addEventListener('ended', () => log('screen share ended'));
+    log('sharing screen');
+  } catch (e) { log('error: ' + e.name + ' ' + e.message); }
+};
+document.getElementById('leave').onclick = () => {
+  for (const s of [stream, screen]) if (s) s.getTracks().forEach(t => t.stop());
+  for (const pc of pcs) pc.close();
+  stream = screen = null; pcs = [];
+  log('left');
+};
+setInterval(() => {
+  const live = (s, name) => s ? s.getTracks().filter(t => t.readyState === 'live').map(t => (name || t.kind) + (t.muted ? ' muted' : '')) : [];
+  const parts = [...live(stream), ...live(screen, 'screen')];
+  document.title = parts.length ? 'Test call · ' + parts.join(', ') : 'Test call';
+}, 1000);
+</script></body></html>

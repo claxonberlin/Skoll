@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en" class="bg-pending">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New Tab</title>
+<link rel="stylesheet" href="/assets/common.css">
+<link rel="stylesheet" href="/_theme.css">
+<style>
+  /* Centred in the window, top to bottom; taller than the window, it scrolls from the top. */
+  main { max-width: 860px; min-height: 100vh; margin: 0 auto; padding: 48px 44px; display: grid; gap: 34px; align-content: center; }
+
+
+  /* Widgets that open Skoll's pages */
+  .widgets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 560px) { .widgets { grid-template-columns: minmax(0, 1fr); } }
+  .widget {
+    position: relative; display: flex; flex-direction: column; gap: 10px; min-height: 150px; padding: 13px 14px 14px;
+    border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 0.5px var(--card-line);
+    transition: background 0.15s, transform 0.16s cubic-bezier(0.3, 0.7, 0.4, 1), box-shadow 0.16s; overflow: hidden;
+  }
+  .widget:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 0.5px var(--card-line), var(--shadow); }
+  .widget .head { display: flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; padding-right: 14px; }
+  .widget .glyph { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); }
+  .widget .head .chev { position: absolute; right: 13px; top: 21px; color: var(--text-3); opacity: 0; transition: opacity 0.15s; }
+  .widget:hover .head .chev { opacity: 1; }
+  .widget .big { font: 600 26px/1 var(--rounded); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .widget .cap { font-size: 11.5px; color: var(--text-2); margin-top: 3px; }
+  .widget .foot .dot + .truncate + .dot { margin-left: 6px; }
+  .widget .foot { margin-top: auto; display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: 11.5px; color: var(--text-2); }
+  .widget .stack { display: flex; }
+  .widget .stack .fav { width: 22px; height: 22px; border-radius: 6px; box-shadow: 0 0 0 2px var(--card); background: var(--bg); }
+  .widget .stack .fav + .fav { margin-left: -5px; }
+  .widget .stack .fav.mono { font-size: 10px; }
+  .widget .week { height: 30px; width: 100%; }
+  .widget .week .bars { flex: 1; gap: 3px; }
+  .widget .ring { --p: 0; width: 22px; height: 22px; border-radius: 50%; flex: none;
+    background: conic-gradient(var(--ring) calc(var(--p) * 1%), var(--fill-3) 0); -webkit-mask: radial-gradient(circle, transparent 6.5px, #000 7px); }
+
+  .fade-in { animation: fade 0.25s ease-out both; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+  /* Background (Settings ▸ Tabs ▸ New Tab): Skoll draws the picture (or the gradient's base colour)
+     under the page, which is see-through then, so WebKit's own rubber-banding moves only the content. */
+  main { position: relative; z-index: 1; }
+  html.has-bg, html.has-bg body { background: transparent; }
+  /* Until the page knows its background it paints nothing, so a tab's own copy of the New Tab
+     page (opened on the way to a page picked here) shows Skoll's backdrop instead of a flash of white. */
+  html.bg-pending, html.bg-pending body { background: transparent; }
+  html.gradient-bg { background: var(--picture) fixed; background-size: cover; }
+  /* Over a picture, cards turn to frosted glass. */
+  .has-bg .widget {
+    background: color-mix(in srgb, var(--card) 62%, transparent);
+    -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--text) 10%, transparent);
+  }
+  .has-bg .widget .stack .fav { box-shadow: none; }
+  .has-bg .section-head h2 { color: var(--text); text-shadow: 0 0 12px color-mix(in srgb, var(--bg) 70%, transparent); }
+</style>
+</head>
+<body>
+<main>
+  <section class="widgets fade-in" id="widgets"></section>
+</main>
+<script type="module" src="/assets/newtab.js"></script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Permissions test</title>
+<style>
+  body { font: 14px -apple-system, system-ui; max-width: 640px; margin: 40px auto; line-height: 1.5; }
+  section { padding: 14px 16px; margin: 14px 0; border: 1px solid #ddd; border-radius: 10px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  output { display: block; color: #555; white-space: pre-wrap; margin-top: 6px; }
+  video { width: 240px; border-radius: 8px; background: #000; display: block; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Permissions</h1>
+<p>Each button asks once; the choice is kept per site and can be changed in Settings ▸ Websites.</p>
+
+<section>
+  <h2>Location</h2>
+  <button id="where">Where am I?</button>
+  <output id="location"></output>
+</section>
+
+<section>
+  <h2>Camera and microphone</h2>
+  <button data-media="video">Camera</button>
+  <button data-media="audio">Microphone</button>
+  <button data-media="both">Both</button>
+  <button id="stop">Stop</button>
+  <output id="media"></output>
+  <video id="preview" autoplay muted playsinline></video>
+</section>
+
+<section>
+  <h2>Notifications</h2>
+  <button id="notify">Ask, then notify</button>
+  <output id="notification">Permission now: <span id="perm"></span></output>
+</section>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  $("where").onclick = () => {
+    $("location").textContent = "Asking…";
+    navigator.geolocation.getCurrentPosition(
+      (p) => $("location").textContent = `${p.coords.latitude.toFixed(4)}, ${p.coords.longitude.toFixed(4)} (±${Math.round(p.coords.accuracy)} m)`,
+      (e) => $("location").textContent = `Error ${e.code}: ${e.message}` + (e.code === 1 ? " (denied)" : ""),
+      { timeout: 15000 });
+  };
+
+  let stream;
+  for (const b of document.querySelectorAll("[data-media]")) {
+    b.onclick = async () => {
+      const want = b.dataset.media;
+      try {
+        stream?.getTracks().forEach((t) => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia({ video: want !== "audio", audio: want !== "video" });
+        $("preview").srcObject = stream;
+        $("media").textContent = "Granted: " + stream.getTracks().map((t) => t.kind).join(", ");
+      } catch (e) {
+        $("media").textContent = `${e.name}: ${e.message}`;
+      }
+    };
+  }
+  $("stop").onclick = () => { stream?.getTracks().forEach((t) => t.stop()); $("preview").srcObject = null; $("media").textContent = "Stopped"; };
+
+  const showPerm = () => $("perm").textContent = Notification.permission;
+  showPerm();
+  $("notify").onclick = async () => {
+    const answer = await Notification.requestPermission();
+    showPerm();
+    if (answer === "granted") new Notification("Skoll permissions test", { body: "Notifications work." });
+  };
+</script>
+</body>
+</html>

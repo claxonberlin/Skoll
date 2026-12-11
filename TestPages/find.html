@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Find Test</title>
+<style>
+  body { font: 16px/1.6 -apple-system, sans-serif; max-width: 680px; margin: 40px auto; padding: 0 20px; }
+  .spacer { height: 900px; border-left: 2px dashed #ccc; margin: 20px 0; padding-left: 12px; color: #888; }
+  code { background: #f0f0f0; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Find Test</h1>
+<p>Press <code>⌘F</code> and search for <b>skoll</b>. Matching is case-insensitive, so all five
+spellings below should be found: Skoll, SKOLL, skoll, sKoLl and SkOlL.</p>
+<p>Return or ⌘G goes to the next match, Shift-Return or ⇧⌘G to the previous one; both wrap around.
+Esc closes the row. Try <b>wolf</b> too (two matches, far apart) and <b>xyzzy</b> (no match: the
+field turns red).</p>
+<p>Search for <b>ulfr</b> to see the count cap at 99+ (there are 150 below). Hidden text isn't
+counted: <span style="display:none">skoll hidden</span>this paragraph hides one more match.</p>
+<p id="many" style="color:#999;font-size:13px"></p>
+<script>document.getElementById('many').textContent = Array(150).fill('ulfr').join(' ');</script>
+<div class="spacer">scroll gap…</div>
+<p>Down here is the first wolf, chasing the sun.</p>
+<div class="spacer">another scroll gap…</div>
+<p>And at the bottom, another Wolf, chasing the moon. SKOLL again, just to be sure.</p>
+</body>
+</html>

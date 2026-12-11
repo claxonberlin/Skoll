@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Test transfers</title>
+<style>body{font:15px -apple-system;margin:40px}a,button{font-size:15px;margin:4px;padding:8px 14px;display:inline-block}a{border:1px solid #ccc;border-radius:6px;text-decoration:none;color:inherit}pre{background:#f3f3f3;padding:10px}</style></head>
+<body><h1>Test transfers</h1>
+<p>Needs <code>python3 TestPages/server.py</code> (it sends and receives slowly). Expected result in brackets.</p>
+<h3>Downloads</h3>
+<a href="/slow-download?mb=30&amp;rate=3&amp;name=slow-30MB.bin">30 MB at 3 MB/s, server says attachment (row with progress, pause, cancel)</a>
+<a href="/slow-download?mb=60&amp;rate=4&amp;name=new-tab-60MB.bin" target="_blank">Same, in a new tab (empty tab closes, download shows here)</a>
+<a id="blob" href="#">Small file made in the page, &lt;a download&gt; (row says Done)</a>
+<h3>Uploads</h3>
+<button id="up">Upload 40 MB at 4 MB/s (upload row for ~10 s)</button>
+<button id="small">Upload 200 KB (no row: too small to count)</button>
+<pre id="log"></pre>
+<script>
+const log = (m) => { document.getElementById('log').textContent += new Date().toLocaleTimeString() + '  ' + m + "\n"; };
+document.getElementById('blob').onclick = (e) => {
+  e.preventDefault();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['Made by the Skoll transfer test page.\n'], { type: 'text/plain' }));
+  a.download = 'skoll-test-note.txt';
+  a.click();
+};
+function upload(bytes, label) {
+  const form = new FormData();
+  form.append('file', new File([new Uint8Array(bytes)], label));
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/slow-upload?rate=4');
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.loaded === e.total) log(label + ' sent'); };
+  xhr.onload = () => log(label + ' done: ' + xhr.responseText);
+  xhr.onerror = () => log(label + ' failed');
+  xhr.send(form);
+  log(label + ' started');
+}
+document.getElementById('up').onclick = () => upload(40 * 1024 * 1024, 'holiday-video.mov');
+document.getElementById('small').onclick = () => upload(200 * 1024, 'avatar.png');
+</script></body></html>

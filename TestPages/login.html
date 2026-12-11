@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Login test</title>
+<style>
+  body { font: 15px -apple-system, system-ui, sans-serif; display: grid; place-items: center; min-height: 90vh; background: #f4f4f6; }
+  form { display: grid; gap: 12px; width: 300px; padding: 28px; border-radius: 14px; background: #fff; box-shadow: 0 2px 14px rgba(0,0,0,.08); }
+  input { font: inherit; padding: 9px 11px; border: 1px solid #ccc; border-radius: 8px; }
+  button { font: inherit; padding: 9px; border: 0; border-radius: 8px; background: #175ddc; color: #fff; }
+</style>
+</head>
+<body>
+<!-- A plain sign-in form for testing password managers' autofill and their in-field menus. -->
+<form action="#" method="post" onsubmit="event.preventDefault(); alert('Submitted ' + this.username.value)">
+  <h2 style="margin:0">Sign in</h2>
+  <label>Email <input type="email" name="username" id="username" autocomplete="username"></label>
+  <label>Password <input type="password" name="password" id="password" autocomplete="current-password"></label>
+  <button type="submit">Sign in</button>
+</form>
+</body>
+</html>

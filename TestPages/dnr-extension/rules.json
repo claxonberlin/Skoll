@@ -1,0 +1,6 @@
+[
+  { "id": 1, "priority": 1, "action": { "type": "block" },
+    "condition": { "urlFilter": "blocked-by-dnr", "resourceTypes": ["main_frame", "sub_frame", "script", "image", "xmlhttprequest", "stylesheet", "other"] } },
+  { "id": 2, "priority": 1, "action": { "type": "block" },
+    "condition": { "urlFilter": "||doubleclick.net^", "resourceTypes": ["script", "image", "xmlhttprequest", "sub_frame", "other"] } }
+]

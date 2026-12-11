@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Browser basics test</title>
+<style>
+  body { font: 14px -apple-system, system-ui; max-width: 640px; margin: 40px auto; line-height: 1.5; }
+  section { padding: 14px 16px; margin: 14px 0; border: 1px solid #ddd; border-radius: 10px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  output { display: block; color: #555; white-space: pre-wrap; margin-top: 6px; }
+  code { background: #f2f2f2; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>Browser basics</h1>
+
+<section>
+  <h2>File uploads</h2>
+  <p>One file: <input type="file" id="one"></p>
+  <p>Several images: <input type="file" id="many" multiple accept="image/*"></p>
+  <p>A folder: <input type="file" id="folder" webkitdirectory></p>
+  <output id="files">Nothing chosen yet.</output>
+</section>
+
+<section>
+  <h2>prompt()</h2>
+  <button id="ask">Ask for a name</button>
+  <output id="answer"></output>
+</section>
+
+<section>
+  <h2>Site login (HTTP Basic)</h2>
+  <p><a href="/basic-auth">Open the protected page</a>. Test login: <code>skoll</code> / <code>test</code>. Cancel and a wrong password should both behave.</p>
+</section>
+
+<section>
+  <h2>PDF</h2>
+  <p><a href="/sample.pdf">Open a PDF here</a>, or <a href="/sample.pdf" target="_blank">in a new tab</a>: it should download and open in your PDF app, and the new tab should close itself.</p>
+</section>
+
+<script>
+  const show = (input) => {
+    const files = [...input.files];
+    document.getElementById("files").textContent = files.length
+      ? `${input.id}: ${files.length} file(s)\n` + files.slice(0, 10).map((f) => `· ${f.webkitRelativePath || f.name} (${f.size} bytes)`).join("\n")
+      : `${input.id}: cancelled`;
+  };
+  for (const id of ["one", "many", "folder"]) document.getElementById(id).onchange = (e) => show(e.target);
+  document.getElementById("ask").onclick = () => {
+    const name = prompt("What should Skoll call you?", "Skoll user");
+    document.getElementById("answer").textContent = name === null ? "Cancelled" : `You typed: ${name}`;
+  };
+</script>
+</body>
+</html>

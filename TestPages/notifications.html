@@ -1,0 +1,79 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Test notifications</title>
+<style>body{font:15px -apple-system;margin:40px;max-width:760px}button{font-size:15px;margin:4px;padding:8px 14px}input{font-size:15px;padding:6px;margin:4px}pre{background:#f3f3f3;padding:10px;white-space:pre-wrap}h2{margin-top:28px;font-size:17px}</style></head>
+<body><h1>Test notifications</h1>
+<p>Each part uses only a standard API (or the title convention), the way sites do. Switch to another tab to see how the row looks on a background tab. Notifications also go to Notification Center (with a banner when this tab isn’t the one in front); macOS asks once whether Skoll may notify.</p>
+
+<h2>1. Notifications API</h2>
+<p>Permission: <b id="perm">?</b> <button id="ask">Ask for permission</button> (Skoll only asks after a click, so asking on load returns “default”: <span id="onload">…</span>)</p>
+<input id="title" value="Ana replied to your post" size="30"> <input id="body" value="Looks great! How long did the render take?" size="40"><br>
+<input id="tag" placeholder="tag (same tag replaces)" size="22">
+<button id="send">Send now</button> <button id="send5">Send in 5 s</button> <button id="close">Close the latest (leaves Notification Center, stays in the row)</button>
+
+<h2>2. Count in the title, as Discourse does</h2>
+<p>A “(3) …” prefix that the page adds and removes. The row shows the count; the tab title drops it while the row shows.</p>
+<button id="plus">+1</button> <button id="minus">−1</button> <button id="clear">Clear</button>
+<label><input type="checkbox" id="away"> Only while the tab is in the background, reset when shown (Discourse’s behaviour)</label>
+
+<h2>3. Badging API</h2>
+<button id="badge5">setAppBadge(5)</button> <button id="badgeDot">setAppBadge() (dot)</button> <button id="badgeClear">clearAppBadge()</button>
+
+<h2>4. A chat that keeps talking</h2>
+<p>While this tab is in the background: a message every 8 s, as a notification plus a title count. Look at the tab again and the title count resets; the messages stay in the row until its x.</p>
+<button id="chat">Start</button>
+
+<h2>Events</h2>
+<pre id="log"></pre>
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (m) => { $('log').textContent = new Date().toLocaleTimeString() + '  ' + m + "\n" + $('log').textContent; };
+const showPerm = () => { $('perm').textContent = window.Notification ? Notification.permission : 'no Notification API'; };
+showPerm();
+setInterval(showPerm, 1000);
+Notification.requestPermission().then((p) => { $('onload').textContent = p; });
+
+const shown = [];
+function send(title, body, tag) {
+  const n = new Notification(title, { body, tag: tag || undefined });
+  n.onshow = () => log('shown: ' + title);
+  n.onerror = () => log('error (no permission?): ' + title);
+  n.onclick = () => { log('CLICKED: ' + title + ' (a site would open what it is about here)'); window.focus(); };
+  n.onclose = () => log('closed: ' + title);
+  shown.push(n);
+}
+$('ask').onclick = async () => log('permission: ' + await Notification.requestPermission());
+$('send').onclick = () => send($('title').value, $('body').value, $('tag').value);
+$('send5').onclick = () => { log('sending in 5 s, switch tabs now'); setTimeout(() => send($('title').value, $('body').value, $('tag').value), 5000); };
+$('close').onclick = () => { const n = shown.pop(); if (n) n.close(); };
+
+const baseTitle = 'Notifications test page';
+document.title = baseTitle;
+let count = 0;
+const render = () => { document.title = count > 0 ? `(${count}) ${baseTitle}` : baseTitle; };
+$('plus').onclick = () => { count++; render(); };
+$('minus').onclick = () => { count = Math.max(0, count - 1); render(); };
+$('clear').onclick = () => { count = 0; render(); };
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && $('away').checked) { count = 0; render(); }
+});
+
+$('badge5').onclick = () => navigator.setAppBadge(5).then(() => log('badge 5'));
+$('badgeDot').onclick = () => navigator.setAppBadge().then(() => log('badge dot'));
+$('badgeClear').onclick = () => navigator.clearAppBadge().then(() => log('badge cleared'));
+
+const lines = ['Did you see the new Cycles update?', 'Lunch at 1?', 'Pushed the fix, can you review?',
+  'The render farm is back up', 'Who took the last coffee pod', 'Meeting moved to 3pm'];
+const people = ['Ana', 'Ben', 'Chiara', 'Dev'];
+let chat = null;
+$('chat').onclick = () => {
+  if (chat) { clearInterval(chat); chat = null; $('chat').textContent = 'Start'; log('chat stopped'); return; }
+  $('away').checked = true;
+  $('chat').textContent = 'Stop';
+  log('chat started: switch to another tab');
+  chat = setInterval(() => {
+    if (!document.hidden) return;
+    const who = people[Math.floor(Math.random() * people.length)];
+    send(who, lines[Math.floor(Math.random() * lines.length)], 'chat-' + who);
+    count++; render();
+  }, 8000);
+};
+</script></body></html>

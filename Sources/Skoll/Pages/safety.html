@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety</title>
+<link rel="stylesheet" href="/assets/common.css">
+<link rel="stylesheet" href="/_theme.css">
+<style>
+  /* The right side shows only what's selected on the left: an extension's own page (Skoll lays it
+     over #app), or one of Skoll's own settings views. */
+  .ext { position: sticky; top: 0; height: 100vh; display: flex; min-width: 0; }
+  /* Side by side, each side scrolls on its own: the pane has its own scrollbar. */
+  @media (min-width: 861px) {
+    html:has(.provider-page), html:has(.provider-page) body { height: 100%; overflow: hidden; }
+    .provider-page { height: 100vh; }
+    .skoll-pane { height: 100vh; overflow-y: auto; }
+  }
+  .ext.idle { display: grid; place-items: center; }
+  .ext.view { display: block; overflow: auto; }
+  .idle-state { max-width: 380px; }
+  .view-body { max-width: 600px; margin: 0 auto; padding: 36px 28px 48px; display: grid; gap: 22px; align-content: start; }
+  .view-body header h2 { font-size: 22px; }
+  .view-body header p { color: var(--text-2); margin-top: 6px; line-height: 1.45; }
+  .view-body section { display: grid; gap: 8px; }
+  .view-body section > .caps { margin: 0 2px; }
+  .view-body .setting-list { background: color-mix(in srgb, var(--card) 62%, transparent);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4); }
+  /* Skoll's own items in the pane: plain rows with a symbol, selectable like the extensions. */
+  .choice .app-glyph.skoll { background: var(--fill-2); color: var(--text-2); }
+  /* Website data: the sites, filterable, each removable. */
+  .data-head { display: flex; align-items: center; gap: 8px; }
+  .data-head .field { flex: 1; }
+  .site-row { padding: 8px 0; }
+  .site-row + .site-row { border-top: 1px solid var(--line); }
+  .site-head { display: flex; align-items: center; gap: 8px; cursor: default; }
+  .site-head .chev { color: var(--text-3); display: grid; transition: transform 0.15s; }
+  .site-row.open .site-head .chev { transform: rotate(90deg); }
+  .site-row:has(.fold.opening) .site-head .chev { animation: chev-open 0.16s ease-out; }
+  @keyframes chev-open { from { transform: none; } }
+  /* Fold-out, fast: the permissions grow from nothing to their height. */
+  .fold { display: grid; grid-template-rows: 1fr; }
+  .fold > div { min-height: 0; overflow: hidden; }
+  .fold.opening { animation: fold-open 0.16s ease-out; }
+  .fold.closing { animation: fold-close 0.12s ease-in forwards; }
+  @keyframes fold-open { from { grid-template-rows: 0fr; opacity: 0; } }
+  @keyframes fold-close { to { grid-template-rows: 0fr; opacity: 0; } }
+  .site-row .meta { flex: 1; min-width: 0; display: grid; gap: 1px; }
+  .site-row .detail { font-size: 11.5px; color: var(--text-2); }
+  .perm-grid { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: 6px 14px; margin: 8px 0 2px 18px; font-size: 12px; }
+  .site-empty { padding: 14px 0; color: var(--text-2); text-align: center; }
+  select.field.small { width: auto; height: 22px; padding: 0 22px 0 8px; font-size: 11.5px; }
+  /* The Websites row and the cookie switches share one card. */
+  .provider-page .skoll-pane .choice-list .setting-list { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+    border-radius: 0; padding: 0 10px; margin-top: 2px; border-top: 1px solid var(--line); }
+  /* Default permissions: four tight rows, no dividers. */
+  .perm-defaults { border-top: 1px solid var(--line); margin: 0 10px; padding: 6px 0 4px; display: grid; gap: 2px; }
+  .perm-defaults .mini-head { font-size: 11.5px; color: var(--text-2); padding-bottom: 2px; }
+  .perm-default { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+  .perm-default .label { flex: 1; }
+  .site-head .fav { flex: none; }
+  .site-end { display: flex; align-items: center; gap: 8px; }
+  .site-end .comma { margin-left: -6px; }
+  /* An info icon whose popover shows at once on hover. */
+  .info { position: relative; display: grid; color: var(--text-3); }
+  .info:hover { color: var(--text-2); }
+  .info .pop { display: none; position: absolute; right: -8px; bottom: calc(100% + 8px); z-index: 5; width: 280px;
+    padding: 10px 12px; border-radius: 10px; background: var(--raised); color: var(--text-2); font-size: 11.5px; line-height: 1.4;
+    box-shadow: var(--shadow-lg), 0 0 0 0.5px var(--raised-line); text-align: left; white-space: normal; }
+  .info .pop b { color: var(--text); font-weight: 600; }
+  .info .pop span { display: list-item; list-style: disc inside; margin-top: 3px; }
+  .info:hover .pop { display: grid; }
+  .perm-icons { display: flex; gap: 6px; color: var(--text-2); }
+  .perm-icon.deny { color: var(--red); }
+  .data-head .seg button { white-space: nowrap; }
+  .perm-grid .none { color: var(--text-3); font-size: 11.5px; padding-left: 2px; }
+  .perm-grid .btn.small { justify-self: start; }
+  .data-head .seg { align-items: center; }
+  .data-head .seg, .data-head .btn, .data-head .field {
+    background: color-mix(in srgb, var(--card) 62%, transparent); box-shadow: inset 0 0 0 0.5px var(--card-line);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4);
+  }
+  .data-head .seg button { transition: background 0.12s; }
+  .data-head .btn:hover, .data-head .btn:active, .data-head .seg button:hover:not(.on) { background: var(--selected); }
+  .data-head .seg button.on { background: var(--selected); color: var(--text); box-shadow: inset 0 0 0 0.5px var(--selected-line), var(--selected-shadow); }
+  .data-head .field:focus { background: var(--selected); }
+  .data-head .filter-glyph { display: grid; color: var(--text-2); padding: 0 4px 0 6px; }
+  .data-head .search { flex: 1; }
+  .data-head .search input { width: 100%; }
+  .data-head .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .data-head .field { flex: 1; min-width: 80px; }
+  .kind-glyph { width: 18px; display: grid; place-items: center; color: var(--text-2); }
+  .perm-grid .kind { display: inline-flex; align-items: center; gap: 6px; }
+  .perm-grid .kind svg, .perm-grid .kind img { color: var(--text-2); }
+  .list-note { margin: 8px 2px 0; font-size: 11.5px; color: var(--text-2); }
+  .setting.locked { opacity: 0.5; pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="provider-page">
+  <aside class="skoll-pane" id="skoll"></aside>
+  <main class="ext" id="app"></main>
+</div>
+<script type="module" src="/assets/safety.js"></script>
+</body>
+</html>
