@@ -411,7 +411,7 @@ async function mock(cmd, a) {
     case "privacy.sites": return (s.sites ??= [{ name: "github.com", kinds: ["Cookies", "Storage"] }, { name: "reddit.com", kinds: ["Cookies", "Cache"] }]);
     case "privacy.remove": s.sites = (s.sites || []).filter((x) => !a.names.includes(x.name)); return true;
     case "privacy.clearAll": s.sites = []; return true;
-    case "background.get": return { kind: "gradient" };
+    case "background.get": return { kind: "solid", color: a.dark ? [0.09, 0.09, 0.1] : [0.96, 0.96, 0.95] };
     case "open": a.newTab ? window.open(a.url) : (location.href = a.url); return true;
     default: console.warn("mock: unknown", cmd); return null;
   }

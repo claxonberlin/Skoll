@@ -55,58 +55,75 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         observeActiveTab()
         observeTitle()
         observeBackdropSetting()
-        showWindowGradient()
+        observeAppearance()
+        showInitialBackdrop()
     }
 
-    /// The window-wide Grain Gradient straight away, from Swift: the New Tab page only asks for
-    /// its picture once it's on screen, which could be long after the window opens on a website.
-    private func showWindowGradient() {
-        guard lastBackdrop == nil, Backgrounds.gradientUnderSidebar, Backgrounds.shared.provider == .grain,
-              let window else { return }
-        let dark = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let background = Backgrounds.shared.current(dark: dark)
-        guard background["grain"] as? Bool == true, let url = background["url"] as? String,
-              let data = Backgrounds.shared.image(url.replacingOccurrences(of: "/_background/", with: "")),
-              let image = NSImage(data: data) else { return }
-        showBackdrop(image, color: nil, grain: true, page: newTabView)
+    /// The window's background straight away, from Swift: the New Tab page only asks for it once
+    /// it's on screen, which could be long after the window opens on a website.
+    private func showInitialBackdrop() {
+        guard !hasBackdrop else { return }
+        drawBackdrop()
+    }
+
+    /// Draws the background for the app's appearance now, without the New Tab page.
+    private func drawBackdrop() {
+        let background = Backgrounds.shared.current(dark: Appearance.isDark)
+        if let rgb = background["color"] as? [Double] {
+            showBackdrop(nil, color: NSColor(srgbRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1))
+        } else if let url = background["url"] as? String,
+                  let data = Backgrounds.shared.image(url.replacingOccurrences(of: "/_background/", with: "")),
+                  let image = NSImage(data: data) {
+            showBackdrop(image, color: nil, grain: true)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The New Tab page's picture (or plain colour), drawn under the page.
-    /// `translucent`: the New Tab page that asked for the window's material instead of a picture.
-    /// `translucent`: the page asked for the window's material instead of a picture.
-    /// A Grain Gradient with "under the sidebar" on goes under the whole window instead of the
-    /// panel, and the page lets it through, as in Translucent.
-    func showBackdrop(_ image: NSImage?, color: NSColor?, grain: Bool = false, translucent: Bool = false, page: WKWebView?) {
-        lastBackdrop = (image, color, grain, translucent, page)
-        let windowWide = grain && image != nil && Backgrounds.gradientUnderSidebar
-        if windowWide {
-            rootView.windowBackdrop.show(image, color: color, grain: true)
-            rootView.content.backdrop.show(nil, color: nil)
-        } else {
-            rootView.windowBackdrop.show(nil, color: nil)
-            rootView.content.backdrop.show(image, color: color, grain: grain)
-        }
-        rootView.windowBackdrop.isHidden = !windowWide
-        rootView.content.translucentNewTab = translucent || windowWide
+    /// The background picked in Settings: a gradient or plain colour under the whole window, sidebar
+    /// included, or neither (System, Translucent), which leaves the window's own material. The New Tab page is
+    /// see-through and its panel only an outline, so it runs on under the page.
+    func showBackdrop(_ image: NSImage?, color: NSColor?, grain: Bool = false) {
+        hasBackdrop = true
+        rootView.windowBackdrop.show(image, color: color, grain: grain)
+        rootView.windowBackdrop.isHidden = image == nil && color == nil
+        rootView.content.translucentNewTab = true
     }
 
-    private var lastBackdrop: (image: NSImage?, color: NSColor?, grain: Bool, translucent: Bool, page: WKWebView?)?
+    private var hasBackdrop = false
     private var settingsObserver: NSObjectProtocol?
+    private var appearanceObserver: NSKeyValueObservation?
+    /// For the self-test: the picture or colour under the window.
+    var backdropContents: (image: NSImage?, color: CGColor?) { rootView.windowBackdrop.shown }
 
-    /// Settings ▸ "under the sidebar" toggled: move the picture now, without waiting for the next one.
+    /// Light ↔ dark (the Mac's own switch at sundown, or Appearance ▸ Mode): every window's background
+    /// changes from here. The New Tab page can't be relied on for it: behind a website it's hidden,
+    /// and WebKit doesn't tell hidden pages until they're back on screen.
+    private func observeAppearance() {
+        var wasDark = Appearance.isDark
+        appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                let dark = Appearance.isDark
+                guard dark != wasDark else { return }
+                wasDark = dark
+                self?.drawBackdrop()
+            }
+        }
+    }
+
+    /// Another background picked in Settings: the New Tab page asks for it right away.
     private func observeBackdropSetting() {
-        var wasUnder = Backgrounds.gradientUnderSidebar
+        var signature = Backgrounds.settingsSignature
         settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
                                                                   queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                let under = Backgrounds.gradientUnderSidebar
-                guard under != wasUnder, let self else { return }
-                wasUnder = under
-                guard let last = self.lastBackdrop else { self.showWindowGradient(); return }
-                self.showBackdrop(last.image, color: last.color, grain: last.grain, translucent: last.translucent, page: last.page)
+                let newSignature = Backgrounds.settingsSignature
+                guard newSignature != signature, let self else { return }
+                signature = newSignature
+                self.rootView.updateMaterial()
+                self.newTabView.evaluateJavaScript("dispatchEvent(new Event('skoll-background'))", completionHandler: nil)
+                self.showInitialBackdrop()
             }
         }
     }
@@ -259,7 +276,6 @@ final class NewTabWebView: WKWebView {
         let target = MenuTarget.shared
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(target.item("Next Background", "", #selector(MenuTarget.nextBackground)))
-        menu.addItem(target.item("Background Credits…", "", #selector(MenuTarget.backgroundCredits)))
     }
 }
 
@@ -320,9 +336,18 @@ final class NewTabRouter: NSObject, WKNavigationDelegate, WKUIDelegate {
 /// Background material + sidebar on the left + inset, rounded web content on the right.
 final class RootView: NSView {
     let content = WebContainerView()
-    /// A Grain Gradient under the whole window (Settings ▸ Tabs), over the window's material.
+    /// The gradient or colour under the whole window (Settings ▸ Appearance), over the window's material.
     let windowBackdrop = BackdropView()
-    private var background: NSView?
+    private var background: NSVisualEffectView?
+    /// System style: macOS's own effect (as under the App Store's sidebar) runs a live, mirrored
+    /// and blurred copy of the page's edge on under the sidebar. It holds the content panel
+    /// in that style only: it clips the panel's shadow, which the others show.
+    private let bleed = BleedView()
+    /// System's material over that copy, with a hole for the panel, so only a hint of colour is left.
+    private let bleedVeil = BleedVeil()
+    /// Not under a see-through page (New Tab, Bookmarks…): that has nothing to bleed, and shares the
+    /// window's material with the sidebar.
+    private var bleeds: Bool { Backgrounds.shared.provider == .system && !content.isSeeThrough }
     private var sidebar: NSView?
 
     /// Shared by all windows and kept across launches (View ▸ Auto / Small / Medium / Large Sidebar).
@@ -344,7 +369,13 @@ final class RootView: NSView {
         wantsLayer = true
         windowBackdrop.isHidden = true
         addSubview(windowBackdrop)
+        bleed.automaticallyPlacesContentView = false
+        bleed.isHidden = true
+        addSubview(bleed)
         addSubview(content)
+        bleedVeil.isHidden = true
+        addSubview(bleedVeil)
+        content.onSeeThroughChange = { [weak self] in self?.needsLayout = true }
     }
 
     @available(*, unavailable)
@@ -354,10 +385,10 @@ final class RootView: NSView {
 
     func install(sidebar: NSView) {
         self.sidebar = sidebar
-        addSubview(sidebar, positioned: .above, relativeTo: windowBackdrop)
+        addSubview(sidebar, positioned: .above, relativeTo: bleedVeil)
     }
 
-    /// The window's background: under-window vibrancy behind the sidebar and around the content.
+    /// The window's background: the System or Translucent material behind the sidebar and around the content.
     func setBackground() {
         background?.removeFromSuperview()
         let effect = NSVisualEffectView()
@@ -365,11 +396,31 @@ final class RootView: NSView {
         // Stay translucent when Skoll isn't frontmost (Zen does the same); inactive windows
         // otherwise fall back to flat gray.
         effect.state = .active
-        effect.material = .underWindowBackground
+        effect.material = Backgrounds.shared.provider.material
         window?.isOpaque = true
         window?.backgroundColor = .windowBackgroundColor
         addSubview(effect, positioned: .below, relativeTo: windowBackdrop)
         background = effect
+        needsLayout = true
+    }
+
+    /// Puts the content panel in the effect view for System, or straight in the window for the others.
+    private func placeContent() {
+        let isSystem = Backgrounds.shared.provider == .system
+        guard isSystem != (bleed.contentView === content) else { return }
+        if isSystem {
+            content.removeFromSuperview()
+            bleed.contentView = content
+        } else {
+            bleed.contentView = nil
+            addSubview(content, positioned: .below, relativeTo: bleed)
+        }
+        bleed.isHidden = !isSystem
+    }
+
+    /// System or Translucent picked in Settings.
+    func updateMaterial() {
+        background?.material = Backgrounds.shared.provider.material
         needsLayout = true
     }
 
@@ -418,12 +469,67 @@ final class RootView: NSView {
         sidebar?.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: bounds.height)
         // Experiment: a 2 pt inset from the window's top, right and bottom edges (none in full screen).
         let inset = isFullScreen ? 0 : Tokens.webInset
-        content.frame = NSRect(
+        let panel = NSRect(
             x: sidebarWidth,
             y: inset,
             width: max(bounds.width - sidebarWidth - inset, 0),
             height: max(bounds.height - inset * 2, 0)
         ).integral
+        placeContent()
+        let bleeds = self.bleeds
+        bleed.frame = bleeds ? bounds : panel
+        // `convert`: the effect view counts from the top, the window from the bottom.
+        content.frame = content.superview === self ? panel : bleed.convert(panel, from: self)
+        bleedVeil.isHidden = !bleeds
+        if bleeds {
+            bleedVeil.frame = bounds
+            bleedVeil.setHole(panel, radius: isFullScreen ? 0 : Tokens.webCornerRadius)
+        }
         onLayout?()
+    }
+}
+
+/// Counts from the top, as WebKit does: otherwise macOS lines the copy up with the bottom of the
+/// page's layers, which reach past the panel, and it sits too high and scrolls out of step.
+private final class BleedView: NSBackgroundExtensionView {
+    override var isFlipped: Bool { true }
+}
+
+/// The window's material laid over the page's copy under the sidebar (and around the panel), but
+/// not over the panel itself. Never takes clicks.
+private final class BleedVeil: NSVisualEffectView {
+    private var hole: (insets: NSEdgeInsets, radius: CGFloat)?
+
+    init() {
+        super.init(frame: .zero)
+        blendingMode = .withinWindow
+        state = .active
+        material = Backgrounds.Provider.system.material
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Cuts the panel out with a mask that stretches in the middle, so it's only redrawn when the
+    /// margins change (the sidebar's width), not with the window's size.
+    func setHole(_ panel: NSRect, radius: CGFloat) {
+        let insets = NSEdgeInsets(top: bounds.maxY - panel.maxY, left: panel.minX, bottom: panel.minY, right: bounds.maxX - panel.maxX)
+        if let hole, NSEdgeInsetsEqual(hole.insets, insets), hole.radius == radius { return }
+        hole = (insets, radius)
+        let size = NSSize(width: insets.left + insets.right + radius * 2 + 1, height: insets.top + insets.bottom + radius * 2 + 1)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            NSGraphicsContext.current?.compositingOperation = .destinationOut
+            NSBezierPath(roundedRect: NSRect(x: insets.left, y: insets.bottom, width: radius * 2 + 1, height: radius * 2 + 1),
+                         xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: insets.top + radius, left: insets.left + radius,
+                                       bottom: insets.bottom + radius, right: insets.right + radius)
+        image.resizingMode = .stretch
+        maskImage = image
     }
 }

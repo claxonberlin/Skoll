@@ -2,7 +2,7 @@ import { call, esc, sym, fav, loadSites, siteName, hostOf, fmt, onShow, prefs, d
 
 const page = (name) => (isNative ? `skoll://${name}` : `/${name}.html`);
 
-// --- Background: a picture from the provider in Settings, another each hour ---------------------
+// --- Background: as picked in Settings, a rotating gradient changes now and then ----------
 // Declared before the first onShow(background) below runs it: otherwise that first run fails, and
 // the page stays opaque until it's next shown (under a tab restored at launch, it never is).
 
@@ -12,87 +12,52 @@ let backgroundTimer;
 onShow(refresh);
 onShow(background);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", background);
+// Another background picked in Settings.
+addEventListener("skoll-background", background);
 
 async function background() {
   clearTimeout(backgroundTimer);
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const bg = await call("background.get", { dark });
-  const key = bg?.kind === "photo" ? bg.url : bg?.kind === "gradient" ? `gradient:${dark}:${bg.seed ?? hourNow()}` : bg?.kind === "translucent" ? "translucent" : "none";
+  const key = bg?.kind === "picture" ? bg.url : bg?.kind === "solid" ? `solid:${bg.color}` : "material";
   if (key !== shownBackground) {
     shownBackground = key;
-    if (bg?.kind === "photo") await showPicture(bg.url, bg.grain);
-    else if (bg?.kind === "gradient") showGradient(gradient(dark, bg.seed ?? hourNow()));
-    else if (bg?.kind === "translucent") showTranslucent();
-    else hidePicture();
+    if (bg?.kind === "picture") await showPicture(bg.url, bg.grain);
+    else if (bg?.kind === "solid") showSolid(bg.color);
+    else showMaterial();
   }
   document.documentElement.classList.remove("bg-pending");
-  // Ask again at the next full hour, or soon while the provider's photos are still coming in.
-  const untilHour = 3600e3 - (Date.now() % 3600e3) + 2000;
-  backgroundTimer = setTimeout(background, bg?.pending ? 4000 : untilHour);
+  // Ask again when the gradient changes (hourly at least, as timers stop while the Mac sleeps), or
+  // soon while the gradients are still being drawn.
+  const next = Math.min(bg?.next ?? 3600, 3600) * 1000 + 2000;
+  backgroundTimer = setTimeout(background, bg?.pending ? 4000 : next);
 }
 
-const hourNow = () => Math.floor(Date.now() / 3600e3);
-
-
-
 /** Crossfades to the new background once it has loaded, so there's never a half-drawn picture. */
-/** Photos are drawn by Skoll under the see-through page (and crossfade there). */
+/** Grain Gradients are drawn by Skoll under the see-through page (and crossfade there). */
 async function showPicture(url, grain = false) {
-  document.documentElement.classList.remove("gradient-bg");
+  document.documentElement.style.backgroundColor = "";
   if (isNative) await call("background.show", { path: url.replace("/_background/", ""), grain });
   document.documentElement.classList.add("has-bg");
   document.body.classList.add("has-bg");
 }
 
-/** The gradient is the page's own (fixed) background; its base colour goes underneath too. */
-function showGradient([image, color, rgb]) {
+/** One plain colour (sRGB 0…1), drawn by Skoll under the whole window; by the page in other browsers. */
+function showSolid(rgb) {
   const root = document.documentElement;
-  root.style.setProperty("--picture", image);
-  root.style.backgroundColor = color;
-  root.classList.add("has-bg", "gradient-bg");
+  if (!isNative) root.style.backgroundColor = `rgb(${rgb.map((c) => Math.round(c * 255)).join(" ")})`;
+  root.classList.add("has-bg");
   document.body.classList.add("has-bg");
   if (isNative) call("background.show", { color: rgb });
 }
 
 /** No picture at all: the window's own translucent material shows through the see-through page. */
-function showTranslucent() {
+function showMaterial() {
   const root = document.documentElement;
-  root.classList.remove("gradient-bg");
   root.style.backgroundColor = "";
   root.classList.add("has-bg");
   document.body.classList.add("has-bg");
-  if (isNative) call("background.show", { translucent: true });
-}
-
-function hidePicture() {
-  const root = document.documentElement;
-  root.classList.remove("has-bg", "gradient-bg");
-  root.style.backgroundColor = "";
-  document.body.classList.remove("has-bg");
   if (isNative) call("background.show", {});
-}
-
-function hslToRgb(h, s, l) {
-  s /= 100; l /= 100;
-  const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
-  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  return [f(0), f(8), f(4)];
-}
-
-/** Soft blobs of colour, a new set of hues every hour: pastel in light mode, deep in dark mode.
- *  Returns the background images, the colour under them, and that colour as sRGB 0…1. */
-function gradient(dark, from) {
-  let seed = from % 2147483646 + 1;
-  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 3; i++) rand();
-  const base = Math.floor(rand() * 360);
-  const [s, l] = dark ? [45, 22] : [70, 88];
-  const blob = (dx) => {
-    const h = Math.round((base + dx + rand() * 30) % 360);
-    return `radial-gradient(circle at ${Math.round(rand() * 100)}% ${Math.round(rand() * 100)}%, hsl(${h} ${s}% ${l}%) 0, transparent 60%)`;
-  };
-  const [bs, bl] = [dark ? 25 : 40, dark ? 13 : 95];
-  return [[blob(0), blob(60), blob(140), blob(220)].join(", "), `hsl(${base} ${bs}% ${bl}%)`, hslToRgb(base, bs, bl)];
 }
 
 /** Refreshing redraws only what changed, so icons don't blink when the page comes back. */

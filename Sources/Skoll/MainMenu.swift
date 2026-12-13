@@ -60,7 +60,6 @@ enum MainMenu {
             }
             $0.addItem(.separator())
             $0.addItem(target.item("Next Background", "", #selector(MenuTarget.nextBackground)))
-            $0.addItem(target.item("Background Credits…", "", #selector(MenuTarget.backgroundCredits)))
             $0.addItem(.separator())
             $0.addItem(.separator())
             let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -201,15 +200,6 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         for case let root as RootView in NSApp.windows.compactMap(\.contentView) { root.sidebarSize = size }
     }
 
-    /// The New Tab page's next background picture (the hourly change, early).
-    /// Opens the page of the New Tab picture's source (photographer, licence) in a new tab.
-    @objc func backgroundCredits() {
-        guard let controller = Browser.shared.keyWindowController,
-              let link = Backgrounds.shared.current(dark: controller.newTabView.isDark)["link"] as? String,
-              let url = URL(string: link) else { return }
-        controller.state.newTab(url: url)
-    }
-
     /// TestPages/, served on this Mac by TestPages/server.py.
     static let testPages: [(String, String)] = [
         ("Browser Basics", "basics.html"), ("Media", "media.html"), ("Calls", "call.html"),
@@ -224,9 +214,13 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         controller.state.newTab(url: url)
     }
 
+    /// The New Tab page's next gradient (the hourly change, early).
     @objc func nextBackground() {
         Backgrounds.shared.skip()
-        Browser.shared.keyWindowController?.newTabView.evaluateJavaScript("dispatchEvent(new Event('skoll-refresh'))", completionHandler: nil)
+        // The gradient fills every window, whatever tab it shows.
+        for controller in Browser.shared.windowControllers {
+            controller.newTabView.evaluateJavaScript("dispatchEvent(new Event('skoll-background'))", completionHandler: nil)
+        }
     }
 
 
@@ -244,11 +238,7 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
             item.state = (item.representedObject as? String) == SidebarSize.current.rawValue ? .on : .off
         }
         if item.action == #selector(nextBackground) {
-            return state?.activeTab?.isNewTabEntry == true && ![.none, .translucent].contains(Backgrounds.shared.provider)
-        }
-        if item.action == #selector(backgroundCredits) {
-            guard state?.activeTab?.isNewTabEntry == true, let view = Browser.shared.keyWindowController?.newTabView else { return false }
-            return Backgrounds.shared.current(dark: view.isDark)["link"] != nil
+            return Backgrounds.shared.canSkip
         }
         switch item.action {
         case #selector(goBack): return state?.activeTab?.canGoBack == true
@@ -359,6 +349,8 @@ final class SafetyMenu: NSObject, NSMenuDelegate {
 enum Appearance {
     static let key = "settings.appearance"
     static var current: String { UserDefaults.standard.string(forKey: key) ?? "auto" }
+    /// Whether the whole app is dark now, by the Mac's appearance or the picked mode.
+    static var isDark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 
     static func apply() {
         NSApp.appearance = switch current {

@@ -5,21 +5,22 @@ import WebKit
 final class WebContainerView: NSView {
     private let clip = NSView()
     private let edge = HairlineView()
-    /// The New Tab picture, drawn under the see-through New Tab page: WebKit's own rubber-banding
-    /// moves only the page's content over it, and the page's frosted cards blur it.
-    let backdrop = BackdropView()
     private weak var webView: WKWebView?
 
     var isFullScreen = false { didSet { updateGeometry() } }
-    /// New Tab background "Translucent" (or a gradient under the whole window): while a New Tab page
+    /// The window has its background (a gradient, a colour or its own material): while a New Tab page
     /// shows, the panel has no fill or shadow, just an outline like the sidebar's dividers, so the
-    /// window's material runs under the page. Any view showing the New Tab page counts, not just the
+    /// background runs under the page. Any view showing the New Tab page counts, not just the
     /// one that asked: a tab opened from the New Tab page shows its own copy first, then moves on.
     var translucentNewTab = false { didSet { updateGeometry() } }
     private var seeThrough: Bool {
         (translucentNewTab && (webView === baseWebView || InternalPage(url: webView?.url) == .newTab))
             || (webView as? TabWebView)?.isSeeThrough == true
     }
+
+    /// The panel has no fill of its own now (see `seeThrough`); `onSeeThroughChange` runs when that changes.
+    private(set) var isSeeThrough = false { didSet { if isSeeThrough != oldValue { onSeeThroughChange?() } } }
+    var onSeeThroughChange: (() -> Void)?
 
     func refreshFill() { updateGeometry() }
     /// For the self-test: whether the panel is drawing its own fill.
@@ -36,7 +37,6 @@ final class WebContainerView: NSView {
         clip.wantsLayer = true
         clip.layer?.cornerCurve = .continuous
         clip.layer?.masksToBounds = true
-        clip.addSubview(backdrop)
         addSubview(clip)
 
         edge.wantsLayer = true
@@ -58,7 +58,7 @@ final class WebContainerView: NSView {
             guard let baseWebView else { return }
             baseWebView.frame = clip.bounds
             baseWebView.autoresizingMask = [.width, .height]
-            clip.addSubview(baseWebView, positioned: .above, relativeTo: backdrop)
+            clip.addSubview(baseWebView, positioned: .below, relativeTo: nil)
         }
     }
 
@@ -86,7 +86,6 @@ final class WebContainerView: NSView {
         edge.frame = bounds
         webView?.frame = clip.bounds
         baseWebView?.frame = clip.bounds
-        backdrop.frame = clip.bounds
         updateGeometry()
     }
 
@@ -101,6 +100,8 @@ final class WebContainerView: NSView {
     }
 
     private func updateGeometry() {
+        let seeThrough = self.seeThrough
+        isSeeThrough = seeThrough
         // Experiment: 2 pt inset, all four corners equal and concentric with the window's corners.
         let radius = isFullScreen ? 0 : Tokens.webCornerRadius
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -111,7 +112,7 @@ final class WebContainerView: NSView {
 
         edge.isHidden = isFullScreen
         edge.layer?.cornerRadius = radius
-        // Translucent: 1 pt of the label colour, as the pinned-tab dividers and background-tab outlines.
+        // See-through: 1 pt of the label colour, as the pinned-tab dividers and background-tab outlines.
         edge.layer?.borderWidth = seeThrough ? 1 : hairline
         edge.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(seeThrough ? 0.13 : 0.10)
                                         : NSColor.black.withAlphaComponent(0.10)).cgColor
@@ -130,11 +131,10 @@ private final class HairlineView: NSView {
 }
 
 
-/// The New Tab background behind the page: a photo filling the view (crossfading when it changes)
-/// under a light or dark veil, or a plain colour, or nothing.
+/// The background behind the whole window: a Grain Gradient filling the view (crossfading
+/// when it changes), or a plain colour, or nothing.
 final class BackdropView: NSView {
     private let picture = CALayer()
-    private let veil = CAGradientLayer()
     /// Film grain over Grain Gradients: one noise grain per device pixel, overlay-blended.
     private let grain = CALayer()
     private var grainSize = CGSize.zero
@@ -145,8 +145,6 @@ final class BackdropView: NSView {
         picture.contentsGravity = .resizeAspectFill
         picture.masksToBounds = true
         layer?.addSublayer(picture)
-        layer?.addSublayer(veil)
-        veil.isHidden = true
         grain.compositingFilter = "overlayBlendMode"
         grain.contentsGravity = .topLeft
         grain.masksToBounds = true
@@ -159,6 +157,9 @@ final class BackdropView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// For the self-test.
+    var shown: (image: NSImage?, color: CGColor?) { (picture.contents as? NSImage, layer?.backgroundColor) }
+
     func show(_ image: NSImage?, color: NSColor?, grain showGrain: Bool = false) {
         let fade = CATransition()
         fade.type = .fade
@@ -166,13 +167,11 @@ final class BackdropView: NSView {
         picture.add(fade, forKey: "fade")
         picture.contents = image
         layer?.backgroundColor = color?.cgColor
-        // The gradients are made to sit behind the page as they are: no veil, just grain.
-        veil.isHidden = image == nil || showGrain
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         grain.isHidden = !showGrain
         CATransaction.commit()
-        updateVeil()
+        updateGrainOpacity()
         updateGrain()
     }
 
@@ -181,7 +180,6 @@ final class BackdropView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.frame = bounds
-        veil.frame = bounds
         grain.frame = bounds
         CATransaction.commit()
         updateGrain()
@@ -208,23 +206,18 @@ final class BackdropView: NSView {
         grain.contentsScale = scale
         grain.contents = image
         CATransaction.commit()
-        updateVeil()
+        updateGrainOpacity()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateVeil()
+        updateGrainOpacity()
     }
 
-    /// Softens the photo, more at the top and bottom, so the page stays legible.
-    private func updateVeil() {
+    private func updateGrainOpacity() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let tint = { (alpha: CGFloat) in NSColor(white: dark ? 0 : 1, alpha: alpha).cgColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // Core Animation's y axis points up: the first colour is the bottom.
-        veil.colors = dark ? [tint(0.4), tint(0.15), tint(0.35)] : [tint(0.3), tint(0.12), tint(0.28)]
-        veil.locations = [0, 0.6, 1]
         // Grain reads stronger on dark colours; ease it off there.
         grain.opacity = dark ? 0.16 : 0.22
         CATransaction.commit()

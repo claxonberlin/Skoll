@@ -79,6 +79,7 @@ enum SelfTest {
         }
         report["checks"] = checks
         if env["SKOLL_PAGES_SELFTEST"] != nil { report["pages"] = await checkPages(in: controller) }
+        if env["SKOLL_APPEARANCE_SELFTEST"] != nil { report["appearance"] = await checkAppearance(in: controller) }
         if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
         report["tabViews"] = state.tabs.map { tab -> String in
@@ -92,6 +93,34 @@ enum SelfTest {
             try? data.write(to: output)
         }
         NSLog("Skoll self-test written to \(output.path)")
+    }
+
+    /// Light ↔ dark changes the background of every window: two showing a website, the last one in
+    /// front, and one on the New Tab page. For this run only; the picked mode isn't saved.
+    private static func checkAppearance(in controller: BrowserWindowController) async -> [String: Any] {
+        let site = URL(string: "https://example.com/")!
+        controller.state.newTab(url: site)
+        let windows = [controller, Browser.shared.openWindow(), Browser.shared.openWindow(urls: [site])]
+        try? await Task.sleep(for: .seconds(4))
+        func matches(_ window: BrowserWindowController, dark: Bool) -> Bool {
+            let wanted = Backgrounds.shared.current(dark: dark), shown = window.backdropContents
+            if let rgb = wanted["color"] as? [Double] {
+                return shown.color == NSColor(srgbRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1).cgColor
+            }
+            guard let url = wanted["url"] as? String else { return shown.image == nil && shown.color == nil }
+            let data = Backgrounds.shared.image(url.replacingOccurrences(of: "/_background/", with: ""))
+            return shown.image != nil && shown.image?.tiffRepresentation == data.flatMap(NSImage.init(data:))?.tiffRepresentation
+        }
+        var result: [String: Any] = ["background": Backgrounds.shared.provider.rawValue]
+        let before = NSApp.appearance
+        for (step, dark) in [false, true, false, true].enumerated() {
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            // Long enough for a New Tab page that catches up late to have had its say too.
+            try? await Task.sleep(for: .seconds(4))
+            result["\(step) \(dark ? "dark" : "light")"] = windows.map { matches($0, dark: dark) }
+        }
+        NSApp.appearance = before
+        return result
     }
 
     /// The title bar must stay over the sidebar: over the page, dragging there would move the window
@@ -230,9 +259,9 @@ enum SelfTest {
         _ = try? await web.webView?.callAsyncJavaScript("location.href = 'skoll://passwords/'", contentWorld: .page)
         try? await Task.sleep(for: .seconds(1.5))
         result["webNavigation"] = web.webView?.url?.absoluteString ?? "nil"
-        // New Tab background: wait for the provider's photos, then see what light and dark mode get.
-        let photosStarted = ContinuousClock.now
-        while ContinuousClock.now - photosStarted < .seconds(90), Backgrounds.shared.current(dark: false)["kind"] as? String != "photo" {
+        // New Tab background: wait for the gradients to be drawn, then see what light and dark mode get.
+        let drawingStarted = ContinuousClock.now
+        while ContinuousClock.now - drawingStarted < .seconds(90), Backgrounds.shared.current(dark: false)["pending"] as? Bool == true {
             try? await Task.sleep(for: .seconds(2))
         }
         result["backgroundLight"] = Backgrounds.shared.current(dark: false).mapValues { "\($0)" }

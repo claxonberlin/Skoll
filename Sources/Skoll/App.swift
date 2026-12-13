@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Appearance.apply()
         NSApp.mainMenu = MainMenu.make()
         SystemNotifications.shared.start()
-        // Start fetching New Tab photos now, so they are ready by the time a New Tab page shows.
+        // Draw the gradients now if they never were, so they are ready by the time a New Tab page shows.
         _ = Backgrounds.shared.current(dark: false)
         if Backgrounds.shared.provider == .grain { GrainGradients.prepareGrain() }
         let env = ProcessInfo.processInfo.environment

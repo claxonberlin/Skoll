@@ -36,11 +36,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         window.center()
         window.setFrameAutosaveName("SkollSettings")
         self.window = window
-        // A site that asks while Websites is open changes what it lists, so its height.
+        // A site that asks while Websites is open changes what it lists, so its height. On Appearance, the
+        // kind of background decides which controls show.
+        var background = Backgrounds.controlsSignature
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.pane == .websites else { return }
+                let newBackground = Backgrounds.controlsSignature
+                let backgroundChanged = newBackground != background
+                background = newBackground
+                guard let self, self.pane == .websites || (self.pane == .appearance && backgroundChanged) else { return }
                 self.fit(animated: true)
             }
         }
@@ -147,17 +152,18 @@ private struct PaneRoot: View {
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, tabs, search, websites, advanced
+    case general, appearance, tabs, search, websites, advanced
 
     /// The panes in the toolbar. Websites (site permissions) moved to the Safety page; add it back
     /// here to restore it.
-    static let shown: [SettingsPane] = [.general, .tabs, .search, .advanced]
+    static let shown: [SettingsPane] = [.general, .appearance, .tabs, .search, .advanced]
 
     var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier("settings.\(rawValue)") }
 
     var title: String {
         switch self {
         case .general: "General"
+        case .appearance: "Appearance"
         case .tabs: "Tabs"
         case .search: "Search"
         case .websites: "Websites"
@@ -168,6 +174,7 @@ enum SettingsPane: String, CaseIterable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .appearance: "paintpalette"
         case .tabs: "sidebar.left"
         case .search: "magnifyingglass"
         case .websites: "globe"
@@ -178,6 +185,7 @@ enum SettingsPane: String, CaseIterable {
     @ViewBuilder var view: some View {
         switch self {
         case .general: GeneralSettings()
+        case .appearance: AppearanceSettings()
         case .tabs: TabsSettings()
         case .search: SearchSettings()
         case .websites: WebsitesSettings()
@@ -262,12 +270,84 @@ private struct GeneralSettings: View {
     }
 }
 
+private struct AppearanceSettings: View {
+    @AppStorage(Backgrounds.settingKey) private var newTabBackground = Backgrounds.Provider.system.rawValue
+    @AppStorage(Backgrounds.rotatesKey) private var gradientRotates = true
+    @AppStorage(Backgrounds.frequencyKey) private var frequency = Backgrounds.Frequency.hourly
+    @AppStorage(Backgrounds.gradientKey(dark: false)) private var gradientLight = 0
+    @AppStorage(Backgrounds.gradientKey(dark: true)) private var gradientDark = 0
+    @AppStorage(Backgrounds.solidKey(dark: false)) private var solidLight = 0
+    @AppStorage(Backgrounds.solidKey(dark: true)) private var solidDark = 0
+
+    /// How the stored provider and "rotates" setting read as one choice.
+    private enum Style: String {
+        case specific, rotating, solid, system, translucent
+    }
+
+    private var provider: Backgrounds.Provider { Backgrounds.Provider(rawValue: newTabBackground) ?? .system }
+
+    private var style: Binding<Style> {
+        Binding {
+            switch provider {
+            case .grain: gradientRotates ? .rotating : .specific
+            case .solid: .solid
+            case .system: .system
+            case .translucent: .translucent
+            }
+        } set: { style in
+            switch style {
+            case .specific: gradientRotates = false; set(.grain)
+            case .rotating: gradientRotates = true; set(.grain)
+            case .solid: set(.solid)
+            case .system: set(.system)
+            case .translucent: set(.translucent)
+            }
+        }
+    }
+
+    private func set(_ provider: Backgrounds.Provider) { newTabBackground = provider.rawValue }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Style", selection: style) {
+                    Text("Specific Gradient").tag(Style.specific)
+                    Text("Rotating Gradient").tag(Style.rotating)
+                    Text("Solid Colour").tag(Style.solid)
+                    Text("System").tag(Style.system)
+                    Text("Translucent").tag(Style.translucent)
+                }
+                switch style.wrappedValue {
+                case .specific:
+                    SwatchPicker(title: "In light mode", options: GrainGradients.light.map { .init(name: $0.name, colors: Array($0.colors.prefix(4))) }, selection: $gradientLight)
+                    SwatchPicker(title: "In dark mode", options: GrainGradients.dark.map { .init(name: $0.name, colors: Array($0.colors.prefix(4))) }, selection: $gradientDark)
+                case .rotating:
+                    Picker("Change", selection: $frequency) {
+                        ForEach(Backgrounds.Frequency.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                case .solid:
+                    SwatchPicker(title: "In light mode", options: SolidColors.light.map { .init(name: $0.name, colors: [$0.color]) }, selection: $solidLight)
+                    SwatchPicker(title: "In dark mode", options: SolidColors.dark.map { .init(name: $0.name, colors: [$0.color]) }, selection: $solidDark)
+                case .system, .translucent:
+                    EmptyView()
+                }
+            } header: {
+                Text("Background")
+            } footer: {
+                if style.wrappedValue == .rotating {
+                    Text("A new gradient every \(frequency.period): light ones in light mode, dark ones in dark mode.\n\nTip: to skip to the next one, right-click an empty space on the New Tab page and choose Next Background. It’s also in the Appearance menu.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 private struct TabsSettings: View {
     @AppStorage("settings.sidebarSide") private var side = "left"
     @AppStorage("settings.compactTabs") private var compact = false
     @AppStorage("settings.newTabAtTop") private var newTabAtTop = true
-    @AppStorage(Backgrounds.settingKey) private var newTabBackground = Backgrounds.Provider.all.rawValue
-    @AppStorage(Backgrounds.underSidebarKey) private var gradientUnderSidebar = false
     @Bindable private var folding = RichTabs.shared
     @AppStorage("settings.mediaRows") private var mediaRows = true
     @AppStorage("settings.openLinksInBackground") private var background = true
@@ -290,18 +370,6 @@ private struct TabsSettings: View {
                 }
                 Toggle("Compact tabs", isOn: $compact)
                 Toggle("Show media controls under playing tabs", isOn: $mediaRows)
-            }
-            Section {
-                Picker("Background", selection: $newTabBackground) {
-                    ForEach(Backgrounds.Provider.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
-                }
-                Toggle("Grain Gradients under the sidebar too", isOn: $gradientUnderSidebar)
-                    .disabled(newTabBackground != Backgrounds.Provider.grain.rawValue)
-            } header: {
-                Text("New Tab")
-            } footer: {
-                Text("A new background every hour: light ones in light mode, dark ones in dark mode.")
-                    .foregroundStyle(.secondary)
             }
             Section {
                 ForEach(RichTabKind.allCases, id: \.rawValue) { kind in
@@ -334,6 +402,57 @@ private struct TabsSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// One of an appearance's Grain Gradients or Solid Colours, picked from swatches.
+private struct SwatchPicker: View {
+    struct Option {
+        let name: String
+        /// One for a plain colour, several for a gradient.
+        let colors: [UInt32]
+    }
+
+    let title: String
+    let options: [Option]
+    @Binding var selection: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(title, value: options.indices.contains(selection) ? options[selection].name : "")
+            HStack(spacing: 0) {
+                ForEach(options.indices, id: \.self) { index in
+                    if index > 0 { Spacer(minLength: 0).frame(maxWidth: 6) }
+                    swatch(index)
+                }
+            }
+        }
+    }
+
+    private func swatch(_ index: Int) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return Button { selection = index } label: {
+            shape
+                .fill(LinearGradient(colors: options[index].colors.map(Self.color),
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5)
+                .frame(width: 30, height: 30)
+                .padding(3)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .opacity(index == selection ? 1 : 0)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(options[index].name)
+        .accessibilityLabel(options[index].name)
+        .accessibilityAddTraits(index == selection ? .isSelected : [])
+    }
+
+    private static func color(_ hex: UInt32) -> Color {
+        Color(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 }
 

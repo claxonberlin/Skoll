@@ -310,17 +310,17 @@ enum PageCommands {
             return "true"
 
         case "background.get":
-            return json(Backgrounds.shared.current(dark: args["dark"] as? Bool ?? false))
+            // By the app, not `args.dark`: a hidden page can still think it's in the previous appearance.
+            return json(Backgrounds.shared.current(dark: Appearance.isDark))
         case "background.show":
-            // The New Tab page's picture goes under the page, in its window.
+            // The New Tab page's background goes under its whole window.
             guard let (state, _) = context(of: webView), let controller = state.controller else { return "false" }
             let image = (args["path"] as? String).flatMap { Backgrounds.shared.image($0) }.flatMap(NSImage.init(data:))
             let color = (args["color"] as? [Double]).flatMap { $0.count == 3 ? NSColor(srgbRed: $0[0], green: $0[1], blue: $0[2], alpha: 1) : nil }
             // A New Tab page reloaded in a tab has its own web view: it must be see-through too.
             webView?.setValue(false, forKey: "drawsBackground")
             webView?.underPageBackgroundColor = .clear
-            controller.showBackdrop(image, color: color, grain: args["grain"] as? Bool ?? false,
-                                    translucent: args["translucent"] as? Bool ?? false, page: webView)
+            controller.showBackdrop(image, color: color, grain: args["grain"] as? Bool ?? false)
             return "true"
 
         case "providers.getApp":
