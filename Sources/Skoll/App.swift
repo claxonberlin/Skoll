@@ -167,6 +167,8 @@ final class Browser {
     }
 
     var keyWindowController: BrowserWindowController? {
-        windowControllers.first { $0.window?.isKeyWindow == true } ?? windowControllers.first
+        // Main but not key: an extension's small window floats over it and has the keyboard.
+        windowControllers.first { $0.window?.isKeyWindow == true }
+            ?? windowControllers.first { $0.window?.isMainWindow == true } ?? windowControllers.first
     }
 }

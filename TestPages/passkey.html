@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Passkey test</title>
+<style>
+  body { font: 15px -apple-system, system-ui, sans-serif; max-width: 560px; margin: 48px auto; padding: 0 20px; }
+  button { font: inherit; padding: 9px 16px; margin-right: 8px; }
+  pre { background: #f4f4f6; color: #222; padding: 14px; border-radius: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- Creates and uses a throwaway passkey for "localhost". Open through http://localhost:8765, not 127.0.0.1: passkeys need a domain. -->
+<h2>Passkey test</h2>
+<p>Create a passkey, then sign in with it. The password manager's window should open both times; closing it should end the request with an error.</p>
+<button id="create">Create passkey</button><button id="get">Sign in with passkey</button>
+<pre id="out">Ready.</pre>
+<script>
+  const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+  const show = (text) => { document.getElementById('out').textContent = text; };
+  async function run(name, request) {
+    show(name + ': waiting…');
+    try { const c = await request(); show(`${name}: OK\nid: ${c.id}`); }
+    catch (e) { show(`${name}: ${e.name}: ${e.message}`); }
+  }
+  document.getElementById('create').onclick = () => run('Create', () => navigator.credentials.create({ publicKey: {
+    challenge: random(32), rp: { id: 'localhost', name: 'Skoll passkey test' },
+    user: { id: random(16), name: 'test@skoll.example', displayName: 'Skoll test' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+    authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' }, timeout: 120000 } }));
+  document.getElementById('get').onclick = () => run('Sign in', () => navigator.credentials.get({ publicKey: {
+    challenge: random(32), rpId: 'localhost', userVerification: 'preferred', timeout: 120000 } }));
+</script>
+</body>
+</html>

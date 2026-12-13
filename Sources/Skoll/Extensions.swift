@@ -25,6 +25,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// The one panel showing over each page, if any.
     private var shownPanel: [ObjectIdentifier: String] = [:]
 
+    /// The small windows extensions have open, such as Bitwarden's passkey picker.
+    private var extensionWindows: [ExtensionWindow] = []
+
     override init() {
         let configuration = WKWebExtensionController.Configuration.default()
         configuration.defaultWebsiteDataStore = Browser.shared.dataStore
@@ -144,6 +147,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     func setEnabled(_ id: String, _ active: Bool) {
         guard let context = contexts[id], context.isLoaded != active else { return }
         do {
+            if !active { for window in extensionWindows where window.context === context { window.close() } }
             if active { try controller.load(context) } else { try controller.unload(context) }
             // A panel of an unloaded extension is dead: it's made again when the extension is back.
             if !active { for key in panels.keys { panels[key]?.removeValue(forKey: id)?.removeFromSuperview() } }
@@ -223,7 +227,11 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         controller.didOpenWindow(state)
         controller.didFocusWindow(state)
     }
-    func windowClosed(_ state: WindowState) { controller.didCloseWindow(state) }
+    func windowClosed(_ state: WindowState) {
+        controller.didCloseWindow(state)
+        // Nothing left to float over.
+        if Browser.shared.windowControllers.isEmpty { for window in extensionWindows { window.close() } }
+    }
     func windowFocused(_ state: WindowState?) { controller.didFocusWindow(state) }
     func tabOpened(_ tab: Tab) { controller.didOpenTab(tab) }
     func tabClosed(_ tab: Tab) { controller.didCloseTab(tab, windowIsClosing: false) }
@@ -236,12 +244,44 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
-        Browser.shared.windowControllers.map(\.state)
+        // WebKit wants the focused window first; the order is also the one Bitwarden refocuses by.
+        let front = Browser.shared.keyWindowController
+        let browsers = Browser.shared.windowControllers.filter { $0 === front } + Browser.shared.windowControllers.filter { $0 !== front }
+        let own = extensionWindows.filter { $0.context === extensionContext }
+        return own.filter(\.isKey) + browsers.map(\.state) + own.filter { !$0.isKey }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 focusedWindowFor extensionContext: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        Browser.shared.keyWindowController?.state
+        extensionWindows.first { $0.isKey && $0.context === extensionContext } ?? Browser.shared.keyWindowController?.state
+    }
+
+    /// windows.create: a popup gets a small window of its own (Bitwarden's passkey picker and unlock
+    /// prompt, which it waits for), anything else a browser window.
+    func webExtensionController(_ controller: WKWebExtensionController,
+                                openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
+                                for extensionContext: WKWebExtensionContext,
+                                completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void) {
+        guard configuration.windowType == .popup, let url = configuration.tabURLs.first,
+              url.scheme == extensionContext.baseURL.scheme, url.host() == extensionContext.baseURL.host(),
+              let pages = extensionContext.webViewConfiguration else {
+            completionHandler(Browser.shared.openWindow(urls: configuration.tabURLs).state, nil)
+            return
+        }
+        // The path only: the rest can hold the site's address and session ids.
+        Self.log("Opening a window for \(extensionContext.webExtension.displayName ?? "?"): \(url.path)")
+        let window = ExtensionWindow(context: extensionContext, configuration: pages, url: url,
+                                     frame: configuration.frame, over: Browser.shared.keyWindowController?.window)
+        extensionWindows.append(window)
+        window.onClose = { [weak self] window in
+            self?.extensionWindows.removeAll { $0 === window }
+            window.context.didCloseTab(window.tab, windowIsClosing: true)
+            window.context.didCloseWindow(window)
+        }
+        extensionContext.didOpenWindow(window)
+        extensionContext.didOpenTab(window.tab)
+        window.show(focused: configuration.shouldBeFocused)
+        completionHandler(window, nil)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,

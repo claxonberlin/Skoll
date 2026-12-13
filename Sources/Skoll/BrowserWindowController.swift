@@ -252,7 +252,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) { layoutTrafficLights() }
-    func windowDidBecomeKey(_ notification: Notification) { layoutTrafficLights() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        layoutTrafficLights()
+        Extensions.shared.windowFocused(state)
+    }
     func windowDidResignKey(_ notification: Notification) { layoutTrafficLights() }
     func windowDidExitFullScreen(_ notification: Notification) { layoutTrafficLights(); rootView.isFullScreen = false }
     func windowWillEnterFullScreen(_ notification: Notification) { rootView.isFullScreen = true }
