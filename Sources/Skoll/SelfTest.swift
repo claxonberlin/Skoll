@@ -79,6 +79,7 @@ enum SelfTest {
         }
         report["checks"] = checks
         if env["SKOLL_PAGES_SELFTEST"] != nil { report["pages"] = await checkPages(in: controller) }
+        if env["SKOLL_CONTAINERS_SELFTEST"] != nil { report["containers"] = await checkContainers(in: controller) }
         if env["SKOLL_APPEARANCE_SELFTEST"] != nil { report["appearance"] = await checkAppearance(in: controller) }
         if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
@@ -93,6 +94,93 @@ enum SelfTest {
             try? data.write(to: output)
         }
         NSLog("Skoll self-test written to \(output.path)")
+    }
+
+    /// Containers. With SKOLL_CONTAINERS="A=127.0.0.1" and the test server running: a tab going from
+    /// localhost (no container) to 127.0.0.1 and back. Without it: where Google's addresses go.
+    private static func checkContainers(in controller: BrowserWindowController) async -> [String: Any] {
+        let state = controller.state
+        func name(_ id: UUID?) -> String { Containers.container(id)?.name ?? "-" }
+        guard ProcessInfo.processInfo.environment["SKOLL_CONTAINERS"] != nil else {
+            var routes: [String: String] = [:]
+            for address in ["https://mail.google.com/mail/u/0/", "https://gmail.com/", "https://www.youtube.com/watch?v=1", "https://youtu.be/1",
+                            "https://www.google.com/search?q=a", "https://google.nl/", "https://www.google.co.uk/maps/place/x", "https://maps.google.com/",
+                            "https://docs.google.com/forms/d/1", "https://forms.gle/1", "https://calendar.google.com/", "https://accounts.google.com/signin",
+                            "https://www.google.com/accounts/SetSID", "https://google.github.io/", "https://notgoogle.com/", "https://example.com/"] {
+                routes[address] = Containers.match(URL(string: address)!)?.name ?? "-"
+            }
+            let gmail = Containers.googlePresets[0].id, mail = URL(string: "https://mail.google.com/")!, accounts = URL(string: "https://accounts.google.com/")!
+            let company = URL(string: "https://login.company.example/")!
+            func go(_ to: URL, _ from: URL?, _ explicit: Bool, _ current: UUID? = gmail) -> String {
+                name(Containers.destination(for: to, current: current, from: from, explicit: explicit))
+            }
+            // The persistent kind of store, with extensions, under a throwaway name.
+            let id = UUID()
+            var persistent = "no"
+            do {
+                let config = Browser.shared.makeConfiguration()
+                config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
+                let view = WKWebView(frame: .init(x: 0, y: 0, width: 400, height: 300), configuration: config)
+                view.load(URLRequest(url: URL(string: "http://localhost:8765/basics.html")!))
+                try? await Task.sleep(for: .seconds(2))
+                persistent = view.title ?? "no title"
+            }
+            try? await Task.sleep(for: .seconds(1))
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+            return ["routes": routes, "persistentStoreLoads": persistent, "moves": [
+                "gmail → accounts": go(accounts, mail, false), "default → accounts": go(accounts, company, false, nil),
+                "gmail → other site (link)": go(company, mail, true), "gmail → other site (redirect)": go(company, mail, false),
+                "accounts → company login": go(company, accounts, false), "company login → accounts": go(accounts, company, false),
+                "company login → link": go(company, company, true)]]
+        }
+        let plain = "http://localhost:8765/", boxed = "http://127.0.0.1:8765/"
+        var steps: [String] = []
+        let tab = state.newTab(url: URL(string: plain + "basics.html")!)
+        func step(_ label: String) async {
+            await waitForLoad(tab)
+            let cookie = (try? await tab.webView?.evaluateJavaScript("document.cookie")) as? String ?? "?"
+            steps.append("\(label): \(tab.webView?.url?.absoluteString ?? "nil") in=\(name(tab.container)) back=\(tab.canGoBack) forward=\(tab.canGoForward) trail=\(tab.trail.back.count)/\(tab.trail.forward.count) cookie=\(cookie)")
+        }
+        func run(_ script: String) async { _ = try? await tab.webView?.evaluateJavaScript(script + "; 0") }
+        await step("start")
+        await run("document.cookie = 'who=plain'")
+        await run("location.href = '\(plain)find.html'")
+        await step("second plain page")
+        await run("location.href = '\(boxed)basics.html'")
+        await step("into container")
+        await run("document.cookie = 'who=boxed'")
+        await run("location.href = '\(boxed)find.html'")
+        await step("second boxed page")
+        tab.goBack(); await step("back")
+        tab.goBack(); await step("back out")
+        tab.goBack(); await step("back to start")
+        tab.goForward(); await step("forward")
+        tab.goForward(); await step("forward into container")
+        tab.goForward(); await step("forward again")
+        await run("location.href = '\(plain)media.html'")
+        await step("out to a new page")
+        tab.goBack(); await step("back into container")
+        // Saved and restored, as at the next launch.
+        let saved = Tab(restoring: tab.url!, title: tab.title, history: tab.historyData, favicon: nil, container: tab.container, trail: tab.trail)
+        state.restore(saved)
+        state.activate(saved)
+        await waitForLoad(saved)
+        steps.append("restored: \(saved.webView?.url?.absoluteString ?? "nil") in=\(name(saved.container)) back=\(saved.canGoBack) forward=\(saved.canGoForward)")
+        saved.goBack(); await waitForLoad(saved)
+        saved.goBack(); await waitForLoad(saved)
+        steps.append("restored, back twice: \(saved.webView?.url?.absoluteString ?? "nil") in=\(name(saved.container)) shown=\(saved.webView?.window != nil)")
+        tab.goBack(); await step("back again")
+        tab.goBack(); await step("back out again")
+        await run("location.href = '\(plain)call.html'")
+        await step("new page drops forward")
+        // A page opened by script starts with its opener, then goes where it belongs.
+        let before = Set(state.tabs.map(\.id))
+        await run("window.open('\(boxed)basics.html')")
+        try? await Task.sleep(for: .seconds(3))
+        let popup = state.tabs.first { !before.contains($0.id) }
+        steps.append("popup: \(popup?.webView?.url?.absoluteString ?? "nil") in=\(name(popup?.container))")
+        let leaked = await Browser.shared.dataStore.httpCookieStore.allCookies().filter { $0.domain == "127.0.0.1" && $0.value == "boxed" }.count
+        return ["steps": steps, "boxedCookiesInDefaultStore": leaked]
     }
 
     /// Light ↔ dark changes the background of every window: two showing a website, the last one in

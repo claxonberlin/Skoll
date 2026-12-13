@@ -33,11 +33,16 @@ enum Privacy {
         UserDefaults.standard.object(forKey: key) as? Bool ?? defaults[key] ?? false
     }
 
-    private static var store: WKWebsiteDataStore { Browser.shared.dataStore }
+    /// Where websites keep data: the default store and the containers'.
+    private static func stores() async -> [WKWebsiteDataStore] {
+        [Browser.shared.dataStore] + (await Containers.storesInUse()).map(\.store)
+    }
 
     /// Applies the settings that live in WebKit rather than in Skoll's own code. Call at launch.
     static func apply() async {
-        await store.httpCookieStore.setCookiePolicy(isOn(blockCookies) ? .disallow : .allow)
+        for store in await stores() {
+            await store.httpCookieStore.setCookiePolicy(isOn(blockCookies) ? .disallow : .allow)
+        }
     }
 
     /// The Privacy page's commands (see `PageCommands`); these wait on the data store.
@@ -64,15 +69,28 @@ enum Privacy {
             return "true"
 
         case "privacy.sites":
-            let sites = await records().map { record in
-                ["name": record.displayName, "kinds": kinds(of: record)] as [String: Any]
+            // One entry per website, with the containers that hold data for it.
+            var sites: [String: (kinds: Set<String>, containers: [String])] = [:]
+            for record in await records(in: Browser.shared.dataStore) {
+                sites[record.displayName, default: ([], [])].kinds.formUnion(kinds(of: record))
             }
-            return PageCommands.json(sites)
+            for (container, store) in await Containers.storesInUse() {
+                for record in await records(in: store) {
+                    sites[record.displayName, default: ([], [])].kinds.formUnion(kinds(of: record))
+                    sites[record.displayName]?.containers.append(container.name)
+                }
+            }
+            return PageCommands.json(sites.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { name, site in
+                ["name": name, "kinds": ["Cookies", "Storage", "Cache"].filter(site.kinds.contains),
+                 "containers": site.containers] as [String: Any]
+            })
 
         case "privacy.remove":
             let names = Set(args["names"] as? [String] ?? [])
-            let matching = await records().filter { names.contains($0.displayName) }
-            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: matching)
+            for store in await stores() {
+                let matching = await records(in: store).filter { names.contains($0.displayName) }
+                await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: matching)
+            }
             return "true"
 
         // Site permissions (camera, microphone, location, notifications), shown with website data.
@@ -105,11 +123,10 @@ enum Privacy {
 
     /// The websites that store data, by name, leaving out Skoll's extensions: their storage holds
     /// things like Bitwarden's login, which clearing website data shouldn't touch.
-    private static func records() async -> [WKWebsiteDataRecord] {
+    private static func records(in store: WKWebsiteDataStore) async -> [WKWebsiteDataRecord] {
         let extensions = Set(Extensions.shared.contexts.keys)
         return await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
             .filter { !extensions.contains($0.displayName.lowercased()) }
-            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
     private static func kinds(of record: WKWebsiteDataRecord) -> [String] {
@@ -127,8 +144,10 @@ enum Privacy {
     }
 
     private static func clearWebsiteData() async {
-        let all = await records()
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: all)
+        for store in await stores() {
+            let all = await records(in: store)
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: all)
+        }
     }
 
     /// "Clear history and website data when Skoll quits": the app waits for this before it exits.

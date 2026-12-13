@@ -27,6 +27,9 @@ enum TabMenu {
                 entries.append(.info("Certificate for \(certificate.subject)"))
                 if let issuer = certificate.issuer { entries.append(.info("Issued by \(issuer)")) }
             }
+            if let container = Containers.container(tab.container) {
+                entries.append(.info("\(container.name) container", symbol: "shippingbox.fill"))
+            }
             entries.append(.action("Copy Address", symbol: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(tab.url?.absoluteString ?? "", forType: .string)
@@ -36,6 +39,9 @@ enum TabMenu {
                 if let state { state.show(.safety, fragment: "data=\(address.domain)") }
                 else { Browser.shared.openWindow(); Browser.shared.keyWindowController?.state.show(.safety, fragment: "data=\(address.domain)") }
             })
+            if Containers.container(tab.container) != nil {
+                entries.append(.action("Manage Containers…", symbol: "shippingbox") { state?.show(.safety, fragment: "containers") })
+            }
             entries.append(.divider)
         }
         if tab.url != nil {

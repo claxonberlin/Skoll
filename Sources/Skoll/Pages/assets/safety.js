@@ -3,7 +3,7 @@
 // item: an extension's own page (laid over #app by Skoll), or Skoll's Websites view (permissions and stored data).
 //
 // The address picks what's selected: #bitwarden, #ublock (an extension), #passwords or #blockers
-// (that kind's active extension), #data, or #security / #get-more (scroll to that section).
+// (that kind's active extension), #data, #containers, or #security / #get-more (scroll to that section).
 // Tabs saved as skoll://passwords/ or skoll://privacy/ open here on passwords or blockers.
 
 import { call, esc, sym, fav, onShow, toast, confirmDialog, plural, $, $$ } from "./common.js";
@@ -15,10 +15,11 @@ const KINDS = {
 };
 const OWN = [
   { id: "data", name: "Websites", symbol: "globe" },
+  { id: "containers", name: "Containers", symbol: "shippingbox.fill" },
 ];
 
 let S = null; // what load() fetched
-let selected = null; // "ext:<id>" or "data"
+let selected = null; // "ext:<id>", "data" or "containers"
 let lastHash = null;
 
 onShow(load);
@@ -28,14 +29,14 @@ async function load() {
   // The website count waits on WebKit's data store: the pane and the selected page don't.
   const sitesLoaded = call("privacy.sites");
   const [permissions, history] = await Promise.all([call("privacy.permissions"), call("history.get")]);
-  const [pw, ad, settings] = await Promise.all([
-    call("providers.get", { kind: "passwords" }), call("providers.get", { kind: "adBlocker" }), call("privacy.get")]);
+  const [pw, ad, settings, containers] = await Promise.all([
+    call("providers.get", { kind: "passwords" }), call("providers.get", { kind: "adBlocker" }), call("privacy.get"), call("containers.get")]);
   const options = [
     ...pw.options.map((o) => ({ ...o, kind: "passwords" })),
     ...ad.options.map((o) => ({ ...o, kind: "adBlocker" })),
   ];
   const active = new Set([pw.selected, ...(ad.active || [])].filter((id) => id && id !== "none"));
-  S = { options, active, settings, permissions, history: history.sites || [], sites: S?.sites ?? null };
+  S = { options, active, settings, permissions, containers, outside: S?.outside ?? [], history: history.sites || [], sites: S?.sites ?? null };
   pickFromAddress();
   renderPane();
   await renderMain();
@@ -116,7 +117,9 @@ function renderPane() {
     </section>`;
   };
   const count = S.sites?.length;
-  const ownDetail = () => count == null ? "Counting websites…" : count ? `${plural(count, "website")}` : "None stored";
+  const boxes = activeContainers().length;
+  const ownDetail = (id) => id === "containers" ? (boxes ? plural(boxes, "container") : "Off")
+    : count == null ? "Counting websites…" : count ? `${plural(count, "website")}` : "None stored";
   const available = S.options.filter((o) => !o.installed);
 
   el.innerHTML = `
@@ -131,17 +134,19 @@ function renderPane() {
       <div class="choice-list">${OWN.map((x) => `
         <div class="choice pick ${selected === x.id ? "selected" : ""}" data-select="${x.id}">
           <span class="app-glyph skoll">${sym(x.symbol, 16)}</span>
-          <span class="meta"><span class="name truncate">${x.name}</span><span class="detail truncate">${esc(ownDetail())}</span></span>
+          <span class="meta"><span class="name truncate">${x.name}</span><span class="detail truncate">${esc(ownDetail(x.id))}</span></span>
         </div>`).join("")}
-        <div class="perm-defaults">
-          <div class="mini-head">Default permissions</div>
+        ${switches(COOKIES, `
+        <button class="setting folds" id="perm-fold" aria-expanded="${permsOpen}">
+          <span class="meta"><span>Default permissions</span><span class="detail">For websites without their own</span></span>
+          <span class="chev">${sym("chevron.right", 10)}</span></button>
+        <div class="fold" ${permsOpen ? "" : "hidden"}><div><div class="perm-defaults">
           ${S.permissions.kinds.map((k) => `
           <div class="perm-default"><span class="kind-glyph">${kindIcon(k.id)}</span><span class="label">${esc(k.title)}</span>
             ${decisionSelect(`data-perm-default="${k.id}"`, k.default, k.defaults)}</div>`).join("")}
           <div class="perm-default" title="For every website, in tabs opened from now on"><span class="kind-glyph">${sym("play.fill", 16)}</span><span class="label">Autoplay</span>
             ${decisionSelect(`data-autoplay`, S.settings["settings.autoplay"], ["muted", "allow", "never"], AUTOPLAY)}</div>
-        </div>
-        ${switches(COOKIES)}</div>
+        </div></div></div>`)}</div>
     </section>
     <section id="security">
       <div class="caps">Security</div>
@@ -158,6 +163,16 @@ function renderPane() {
     </section>` : ""}`;
 
   bindSwitches(el);
+  $("#perm-fold", el).onclick = (e) => {
+    const row = e.currentTarget;
+    const fold = row.nextElementSibling;
+    permsOpen = !permsOpen;
+    row.setAttribute("aria-expanded", permsOpen);
+    fold.classList.remove("opening", "closing");
+    if (permsOpen) fold.hidden = false;
+    fold.classList.add(permsOpen ? "opening" : "closing");
+    fold.onanimationend = () => { fold.hidden = !permsOpen; fold.classList.remove("opening", "closing"); };
+  };
   const autoplay = $("[data-autoplay]", el);
   if (autoplay) autoplay.onchange = async () => {
     await call("privacy.setAutoplay", { value: autoplay.value });
@@ -213,7 +228,12 @@ async function renderMain() {
     return;
   }
   el.className = "ext view";
-  renderData(el);
+  if (selected === "containers") {
+    renderContainers(el);
+    S.outside = await call("containers.outside");
+    // Only its own notice: a container being edited is left alone.
+    if (selected === "containers") renderOutside();
+  } else renderData(el);
 }
 
 const SECURITY = [
@@ -227,7 +247,10 @@ const COOKIES = [
   { key: "settings.clearOnQuit", label: "Clear history and website data on quit" },
 ];
 
-const switches = (list) => `<div class="setting-list">${list.map((s) => `
+let permsOpen = false;
+
+/** Rows with a switch; `lead` is markup for rows above them. */
+const switches = (list, lead = "") => `<div class="setting-list">${lead}${list.map((s) => `
   <label class="setting ${s.locked ? "locked" : ""}"><span class="meta"><span>${esc(s.label)}</span>${s.detail ? `<span class="detail">${esc(s.detail)}</span>` : ""}</span>
     <span class="toggle"><input type="checkbox" ${s.locked ? "checked disabled" : `data-setting="${esc(s.key)}" ${S.settings[s.key] ? "checked" : ""}`}><i></i></span></label>`).join("")}</div>`;
 
@@ -238,6 +261,129 @@ function bindSwitches(el) {
       S.settings[input.dataset.setting] = input.checked;
     };
   }
+}
+
+// --- Containers -----------------------------------------------------------------------------------
+
+let openBox = null; // the unfolded container's id, or "new"
+const activeContainers = () => S.containers.containers.filter((c) => S.containers.google || !c.google);
+/** A website to take the container's icon from: mail.google.com, or google.com for "www.google.*". */
+const iconHost = (c) => (c.sites[0] || "").split("/")[0].replace(/\.\*$/, ".com");
+
+function boxEditor(c) {
+  return `<div class="box-edit" data-box-edit="${esc(c.id)}">
+    <label>Name<input class="field" name="name" value="${esc(c.name)}" spellcheck="false" autocomplete="off"></label>
+    <label>Websites, one per line<textarea class="field" name="sites" rows="${Math.min(8, Math.max(3, c.sites.length + 1))}" spellcheck="false" placeholder="facebook.com">${esc(c.sites.join("\n"))}</textarea></label>
+    <div class="error"></div>
+    <div class="buttons"><button class="btn small primary" data-box-save>${c.id === "new" ? "Add" : "Save"}</button>
+      ${c.id === "new" ? `<button class="btn small" data-box-cancel>Cancel</button>` : `<span class="spacer"></span>
+      <button class="btn small" data-box-clear>Delete Data…</button><button class="btn small" data-box-remove>Remove…</button>`}</div>
+  </div>`;
+}
+
+function renderContainers(el) {
+  const list = openBox === "new" ? [...activeContainers(), { id: "new", name: "", sites: [] }] : activeContainers();
+  el.innerHTML = `<div class="view-body">
+    <header><h2>Containers</h2><p>Websites in a container keep their cookies, storage and cache to themselves. They can’t see that you’re logged in anywhere else, and you log in once per container.</p>
+      <p>A website still knows you while you’re logged in to it, and using one account in several containers links them. Containers don’t hide your IP address.</p></header>
+    <section><div class="setting-list">
+      <label class="setting"><span class="meta"><span>Isolate Google services</span><span class="detail">Gmail, YouTube, Search, Maps and Docs each get a container</span></span>
+        <span class="toggle"><input type="checkbox" id="isolate-google" ${S.containers.google ? "checked" : ""}><i></i></span></label>
+      <div id="outside"></div>
+    </div></section>
+    <section>
+      <div class="setting-list">${list.map((c) => `
+        <div class="site-row ${openBox === c.id ? "open" : ""}" data-box="${esc(c.id)}">
+          <div class="site-head"><span class="chev">${sym("chevron.right", 10)}</span>
+            ${c.id === "new" ? sym("shippingbox.fill", 16) : fav(iconHost(c), 16)}
+            <span class="meta"><span class="truncate">${esc(c.name || "New Container")}</span></span>
+            <span class="site-end"><span class="detail truncate">${c.id === "new" ? "" : esc(c.sites[0] + (c.sites.length > 1 ? ` and ${c.sites.length - 1} more` : ""))}</span></span>
+          </div>
+          ${openBox === c.id ? `<div class="fold"><div>${boxEditor(c)}</div></div>` : ""}
+        </div>`).join("") || `<div class="site-empty">No containers</div>`}</div>
+      <p class="list-note">“example.com” includes its subdomains, “example.com/shop” is only that part, and “example.*” is every country’s version. Signing in to other websites with an account from a container of your own may not work.</p>
+      <div class="box-foot"><button class="btn" id="add-box" ${openBox === "new" ? "disabled" : ""}>${sym("plus", 12)} Add Container</button>
+        ${S.containers.edited && S.containers.google ? `<button class="btn" id="reset-google">Restore Google Defaults</button>` : ""}</div>
+    </section>
+  </div>`;
+  renderOutside();
+
+  const changed = async (message) => {
+    S.containers = await call("containers.get");
+    renderPane();
+    await renderMain();
+    if (message) toast(message, "shippingbox.fill");
+  };
+  $("#isolate-google", el).onchange = async (e) => {
+    const on = e.target.checked;
+    await call("containers.isolateGoogle", { value: on });
+    openBox = null;
+    await changed("Open tabs follow when you reload them");
+  };
+  for (const head of $$(".site-head", el)) head.onclick = () => {
+    const id = head.parentElement.dataset.box;
+    openBox = openBox === id ? null : id;
+    renderContainers(el);
+  };
+  $("#add-box", el).onclick = () => { openBox = "new"; renderContainers(el); $("[name=name]", el).focus(); };
+  const reset = $("#reset-google", el);
+  if (reset) reset.onclick = async () => { await call("containers.resetGoogle"); openBox = null; await changed("Google containers restored"); };
+
+  const edit = $("[data-box-edit]", el);
+  if (!edit) return;
+  const id = edit.dataset.boxEdit;
+  const box = list.find((c) => c.id === id);
+  $("[data-box-save]", edit).onclick = async () => {
+    const result = await call("containers.save", { ...(id === "new" ? {} : { id }),
+      name: $("[name=name]", edit).value, sites: $("[name=sites]", edit).value.split(/[\n,]/) });
+    if (result.error) { $(".error", edit).textContent = result.error; return; }
+    openBox = null;
+    await changed("Open tabs follow when you reload them");
+  };
+  const cancel = $("[data-box-cancel]", edit);
+  if (cancel) cancel.onclick = () => { openBox = null; renderContainers(el); };
+  const clear = $("[data-box-clear]", edit);
+  if (clear) clear.onclick = async () => {
+    const { ok } = await confirmDialog(`Delete ${box.name}’s data?`, "Its cookies, storage and cache are deleted, so you’re logged out of the websites in this container.", "Delete");
+    if (!ok) return;
+    await call("containers.clear", { id });
+    await changed(`${box.name}’s data deleted`);
+    reloadSites();
+  };
+  const remove = $("[data-box-remove]", edit);
+  if (remove) remove.onclick = async () => {
+    const { ok } = await confirmDialog(`Remove ${box.name}?`, "The container and its data are deleted, so you’re logged out of its websites there. They open like any other website from then on.", "Remove");
+    if (!ok) return;
+    await call("containers.remove", { id });
+    openBox = null;
+    await changed(`${box.name} removed`);
+    reloadSites();
+  };
+}
+
+/** Data that websites with a container left outside it, such as a login from before. */
+function renderOutside() {
+  const el = $("#outside");
+  if (!el) return;
+  const names = S.outside || [];
+  el.className = names.length ? "setting" : "";
+  el.innerHTML = names.length ? `<span class="meta"><span>${esc(names.slice(0, 2).join(", "))}${names.length > 2 ? ` and ${names.length - 2} more` : ""} also ${names.length === 1 ? "has" : "have"} data outside containers</span>
+    <span class="detail">From before, or from signing in to another website with Google</span></span><button class="btn small" id="clear-outside">Delete…</button>` : "";
+  const button = $("#clear-outside", el);
+  if (button) button.onclick = async () => {
+    const { ok } = await confirmDialog("Delete the data outside containers?", `Cookies, storage and cache of ${names.join(", ")} outside containers are deleted. Containers keep theirs.`, "Delete");
+    if (!ok) return;
+    await call("containers.clearOutside");
+    S.outside = await call("containers.outside");
+    renderOutside();
+    reloadSites();
+    toast("Data outside containers deleted", "trash");
+  };
+}
+
+async function reloadSites() {
+  S.sites = await call("privacy.sites");
+  renderPane();
 }
 
 let filter = "";
@@ -251,7 +397,7 @@ const hostOfOrigin = (origin) => origin.replace(/^https:\/\//, "");
 const under = (host, site) => host === site || host.endsWith(`.${site}`);
 
 function websiteRows() {
-  const rows = new Map((S.sites || []).map((x) => [x.name, { name: x.name, host: x.name, kinds: x.kinds, origin: `https://${x.name}`, perms: [] }]));
+  const rows = new Map((S.sites || []).map((x) => [x.name, { name: x.name, host: x.name, kinds: x.kinds, containers: x.containers, origin: `https://${x.name}`, perms: [] }]));
   for (const p of S.permissions.sites) {
     const host = hostOfOrigin(p.origin);
     const bare = bareHost(p.origin);
@@ -351,7 +497,7 @@ function renderData(el) {
               <span class="chev">${sym("chevron.right", 10)}</span>
               ${fav(x.host, 16)}
               <span class="meta"><span class="truncate">${esc(x.name)}</span></span>
-              <span class="site-end"><span class="detail">${esc(x.kinds ? x.kinds.join(", ") || "Other data" : "No data stored")}${x.perms.length && !(x.kinds && !x.kinds.length) ? "," : ""}</span>
+              <span class="site-end"><span class="detail" title="${esc(x.containers?.length ? `In containers: ${x.containers.join(", ")}` : "")}">${esc(x.kinds ? x.kinds.join(", ") || "Other data" : "No data stored")}${x.perms.length && !(x.kinds && !x.kinds.length) ? "," : ""}</span>
                 ${x.kinds && !x.kinds.length ? `${OTHER_INFO}${x.perms.length ? `<span class="detail comma">,</span>` : ""}` : ""}
                 ${x.perms.length ? `<span class="perm-icons">${permIcons(x)}</span>` : ""}</span>
             </div>

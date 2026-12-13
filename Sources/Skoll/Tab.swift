@@ -82,6 +82,15 @@ final class Tab: NSObject, Identifiable {
     /// The http page that was asked for over https instead (see `httpsUpgrade`), until that loads or fails.
     @ObservationIgnored var upgradedFrom: URL?
 
+    /// The container whose cookies and storage the tab's web view uses (see `Containers`); nil: none.
+    var container: UUID?
+    /// Bumped when the tab gets another web view, so the window shows that one.
+    private(set) var webViewSwaps = 0
+    /// The tab's history in web views it had before, in other containers.
+    @ObservationIgnored var trail = Trail()
+    /// The main page's address that was last allowed to load, until it shows: what a redirect comes from.
+    @ObservationIgnored private var requested: URL?
+
     init(url: URL? = nil, configuration: WKWebViewConfiguration? = nil) {
         self.url = url
         self.pendingConfiguration = configuration
@@ -104,7 +113,12 @@ final class Tab: NSObject, Identifiable {
     @discardableResult
     func makeWebViewIfNeeded() -> WKWebView {
         if let webView { return webView }
-        let config = pendingConfiguration ?? Browser.shared.makeConfiguration()
+        if pendingConfiguration == nil, let url {
+            container = needsInitialLoad
+                ? Containers.match(url)?.id ?? Containers.container(container)?.id
+                : Containers.destination(for: url, current: container ?? opener?.container, explicit: true)
+        }
+        let config = pendingConfiguration ?? Browser.shared.makeConfiguration(container: container)
         pendingConfiguration = nil
 
         let view = TabWebView(frame: .zero, configuration: config)
@@ -140,8 +154,161 @@ final class Tab: NSObject, Identifiable {
         }
         self.url = url
         needsInitialLoad = false
+        if webView != nil {
+            let destination = Containers.destination(for: url, current: container, explicit: true)
+            if destination != container { cross(to: destination, loading: url); return }
+        }
         if url.scheme?.lowercased() == InternalPage.scheme { allowsInternalNavigation = true }
         makeWebViewIfNeeded().load(URLRequest(url: url))
+    }
+
+    // MARK: Containers
+
+    /// The tab's history on either side of its current web view: one stretch per web view it had.
+    struct Trail: Codable {
+        struct Stretch: Codable {
+            var container: UUID?
+            var url: URL
+            var title: String
+            /// The web view's `interactionState`.
+            var history: Data?
+            /// How many pages back its list went where the tab left it for the next stretch.
+            var depth: Int
+        }
+        var back: [Stretch] = []
+        var forward: [Stretch] = []
+        /// `Stretch.depth` of the current web view, while there's something in `forward`.
+        var depth = 0
+        var isEmpty: Bool { back.isEmpty && forward.isEmpty }
+    }
+
+    /// An empty page at the bottom of the back list of a web view that took over from another. Going
+    /// back to it (button, menu or swipe) brings that other one back (see `decidePolicyFor`).
+    static let crossingURL = URL(string: "\(InternalPage.scheme)://\(InternalPage.newTab.rawValue)/_left")!
+
+    /// Goes on to `url` in another container. A web view can't change its data store, so the tab gets a
+    /// new one; what the old one had open goes on the trail, unless it's replaced (a reload).
+    private func cross(to destination: UUID?, loading url: URL, replacing: Bool = false) {
+        guard let old = webView else { return }
+        var startsAtNewTab = false
+        if !replacing, let page = old.backForwardList.currentItem?.url, page != Self.crossingURL {
+            if InternalPage(url: page) == .newTab {
+                startsAtNewTab = true
+            } else if let stretch = currentStretch {
+                trail.back = (trail.back + [stretch]).suffix(30)
+                trail.forward = []
+            }
+        }
+        discardWebView()
+        container = destination
+        self.url = url
+        title = InternalPage(url: url)?.title ?? url.host() ?? url.absoluteString
+        favicon = url.host().flatMap { IconStore.shared.cachedImage(for: $0) }
+        needsInitialLoad = false
+        restoredHistory = nil
+        pendingConfiguration = Browser.shared.makeConfiguration(container: destination)
+        let view = makeWebViewIfNeeded()
+        if startsAtNewTab || !trail.back.isEmpty {
+            loadAfterNewTab = url
+            allowsInternalNavigation = true
+            view.load(URLRequest(url: startsAtNewTab ? InternalPage.newTab.url : Self.crossingURL))
+        } else {
+            if url.scheme?.lowercased() == InternalPage.scheme { allowsInternalNavigation = true }
+            view.load(URLRequest(url: url))
+        }
+        webViewSwaps += 1
+        Session.scheduleSave()
+    }
+
+    private var currentStretch: Trail.Stretch? {
+        guard let webView, var item = webView.backForwardList.currentItem else { return nil }
+        // Going back out: WebKit is on the empty page already, and the page being left is the next one.
+        if item.url == Self.crossingURL, let next = webView.backForwardList.forwardList.first { item = next }
+        return Trail.Stretch(container: container, url: item.url, title: item.title ?? title,
+                             history: webView.interactionState as? Data,
+                             depth: trail.forward.isEmpty ? webView.backForwardList.backList.count : trail.depth)
+    }
+
+    private func crossBack() {
+        guard let here = currentStretch, let stretch = trail.back.popLast() else { return }
+        trail.forward.append(here)
+        resume(stretch)
+    }
+
+    private func crossForward() {
+        guard let here = currentStretch, let stretch = trail.forward.popLast() else { return }
+        trail.back.append(here)
+        resume(stretch)
+        skipsCrossing = true
+    }
+
+    /// The web view was left while going back to its empty first page, so that's where its history picks
+    /// up: let it load once, then go on to the page after it.
+    @ObservationIgnored private var skipsCrossing = false
+
+    /// Brings back a stretch of history: a new web view in its container, on the page it was left at.
+    private func resume(_ stretch: Trail.Stretch) {
+        discardWebView()
+        container = stretch.container
+        trail.depth = stretch.depth
+        url = stretch.url
+        title = stretch.title
+        favicon = stretch.url.host().flatMap { IconStore.shared.cachedImage(for: $0) }
+        restoredHistory = stretch.history
+        needsInitialLoad = true
+        makeWebViewIfNeeded()
+        webViewSwaps += 1
+        Session.scheduleSave()
+    }
+
+    /// Lets go of the web view and everything that came from its page; the tab stays.
+    private func discardWebView() {
+        if let webView { Extensions.shared.removePanel(from: webView) }
+        tearDown()
+        requested = nil
+        loadAfterNewTab = nil
+        skipsCrossing = false
+        lastError = nil
+        media = nil
+        mediaFrame = nil
+        isSharingScreen = false
+        callFrame = nil
+        camera = .none
+        microphone = .none
+        captureChanged()
+        isLoading = false
+        progress = 0
+        hasOnlySecureContent = false
+        canGoBack = false
+        canGoForward = !trail.forward.isEmpty
+    }
+
+    /// Going somewhere new drops what was ahead, in later web views too.
+    private func updateForward() {
+        guard let webView else { return }
+        let list = webView.backForwardList
+        guard list.currentItem?.url != Self.crossingURL else { return }
+        if !trail.forward.isEmpty, list.backList.count > trail.depth || (list.backList.count < trail.depth && list.forwardList.isEmpty) {
+            trail.forward = []
+        }
+        canGoForward = webView.canGoForward || !trail.forward.isEmpty
+    }
+
+    /// The container a navigation of the whole page has to happen in, if it's another than the tab's.
+    /// `.some(nil)`: in none.
+    private func crossing(for action: WKNavigationAction, to url: URL, in webView: WKWebView) -> UUID?? {
+        // A form's contents would be lost on the way: it's sent from where it is.
+        guard InternalPage(url: url) != .newTab, (action.request.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
+        let destination: UUID?
+        switch action.navigationType {
+        case .backForward, .reload:
+            destination = Containers.match(url)?.id ?? Containers.container(container)?.id
+        default:
+            // Only the click itself is one: the redirects after it say so too.
+            destination = Containers.destination(for: url, current: container, from: requested ?? webView.url,
+                                                 explicit: action.navigationType == .linkActivated && requested == nil)
+        }
+        return destination == container ? nil : .some(destination)
     }
 
     /// A blank tab is showing the window's shared New Tab page; nothing is loaded in it yet.
@@ -526,7 +693,10 @@ final class Tab: NSObject, Identifiable {
     var notificationOrigin: String? { url.flatMap(NotificationBridge.origin(of:)) }
 
     func goBack() { webView?.goBack() }
-    func goForward() { webView?.goForward() }
+    func goForward() {
+        updateForward()
+        if let webView, !trail.forward.isEmpty, webView.backForwardList.backList.count >= trail.depth { crossForward() } else { webView?.goForward() }
+    }
     func reloadOrStop() {
         guard let webView else { if let url { load(url) }; return }
         if webView.isLoading { webView.stopLoading() } else { webView.reload() }
@@ -561,9 +731,10 @@ final class Tab: NSObject, Identifiable {
                 MainActor.assumeIsolated {
                     guard let self, let url = view.url else { return }
                     // Passing through the New Tab page: the tab already shows where it's going.
-                    if self.loadAfterNewTab != nil, InternalPage(url: url) == .newTab { return }
+                    if url == Self.crossingURL || (self.loadAfterNewTab != nil && InternalPage(url: url) == .newTab) { return }
                     let previous = self.url
                     self.url = url
+                    self.updateForward()
                     // Back to the New Tab page: ready to search, as in a new tab.
                     if self.loadAfterNewTab == nil, InternalPage(url: url) == .newTab, InternalPage(url: previous) != .newTab,
                        let state = self.windowState, state.activeTab === self {
@@ -588,7 +759,7 @@ final class Tab: NSObject, Identifiable {
                 MainActor.assumeIsolated { self?.canGoBack = view.canGoBack }
             },
             view.observe(\.canGoForward) { [weak self] view, _ in
-                MainActor.assumeIsolated { self?.canGoForward = view.canGoForward }
+                MainActor.assumeIsolated { self?.updateForward() }
             },
             view.observe(\.hasOnlySecureContent) { [weak self] view, _ in
                 MainActor.assumeIsolated { self?.hasOnlySecureContent = view.hasOnlySecureContent }
@@ -642,6 +813,8 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         upgradedFrom = nil
+        requested = nil
+        updateForward()
         // A new document: an extension's UI laid over the Passwords page goes with the old one.
         Extensions.shared.removePanel(from: webView)
         // Skoll's pages show a symbol instead of a favicon.
@@ -675,6 +848,11 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if InternalPage(url: webView.url) == .newTab, continueFromNewTab(webView) { return }
+        if webView.url == Self.crossingURL {
+            if skipsCrossing { skipsCrossing = false; webView.goForward() }
+            return
+        }
+        skipsCrossing = false
         History.shared.recordVisit(webView.url)
         // The find row stays open across pages: search the new one too.
         if isFinding, !findQuery.isEmpty { find(findQuery, mode: .restart) }
@@ -682,6 +860,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        requested = nil
         if continueFromNewTab(webView) { return }
         lastError = error
         if let insecure = upgradedFrom {
@@ -696,7 +875,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
     /// canvas first, which would flash before a dark page appears. Websites keep the white canvas,
     /// which pages without a background colour of their own rely on.
     private func updateDrawsBackground(_ webView: WKWebView, for url: URL?) {
-        let page = InternalPage(url: url)
+        let page = url == Self.crossingURL ? nil : InternalPage(url: url)
         webView.setValue(url == nil || page == nil, forKey: "drawsBackground")
         // These pages let the window's background through (their pane, or all of History).
         (webView as? TabWebView)?.isSeeThrough = [.safety, .bookmarks, .history].contains(page)
@@ -759,9 +938,15 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
+        // Back to before this web view took over from one in another container.
+        if action.navigationType == .backForward, action.targetFrame?.isMainFrame == true, action.request.url == Self.crossingURL, !skipsCrossing {
+            decisionHandler(.cancel)
+            DispatchQueue.main.async { if self.webView === webView { self.crossBack() } }
+            return
+        }
         // Back to the New Tab page this tab came from: the window's New Tab page takes over.
         if action.navigationType == .backForward, action.targetFrame?.isMainFrame == true,
-           InternalPage(url: action.request.url) == .newTab, let windowState {
+           InternalPage(url: action.request.url) == .newTab, action.request.url != Self.crossingURL, let windowState {
             decisionHandler(.cancel)
             DispatchQueue.main.async { windowState.backToNewTab(from: self) }
             return
@@ -812,6 +997,18 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel)
             return
         }
+        // On to a website in another container, or out of one: in a new web view.
+        if action.targetFrame?.isMainFrame == true, let url = action.request.url {
+            if let destination = crossing(for: action, to: url, in: webView) {
+                decisionHandler(.cancel)
+                let replacing = action.navigationType == .backForward || action.navigationType == .reload
+                DispatchQueue.main.async {
+                    if self.webView === webView { self.cross(to: destination, loading: url, replacing: replacing) }
+                }
+                return
+            }
+            if ["http", "https"].contains(url.scheme?.lowercased() ?? "") { requested = url }
+        }
         decisionHandler(.allow)
     }
 
@@ -858,6 +1055,9 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
     ) -> WKWebView? {
         guard let windowState else { return nil }
         let tab = windowState.newTab(configuration: configuration, from: self)
+        // The page that opened it decides its data store, so it starts in the same container.
+        tab.container = container
+        tab.requested = webView.url
         return tab.makeWebViewIfNeeded()
     }
 

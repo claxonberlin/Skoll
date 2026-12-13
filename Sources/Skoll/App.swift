@@ -100,9 +100,9 @@ final class Browser {
         return "Version/\(version) Safari/605.1.15"
     }()
 
-    func makeConfiguration() -> WKWebViewConfiguration {
+    func makeConfiguration(container: UUID? = nil) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = dataStore
+        config.websiteDataStore = Containers.store(for: container)
         config.webExtensionController = Extensions.shared.controller
         config.mediaTypesRequiringUserActionForPlayback = Privacy.mediaRequiringUserAction
         InternalPages.shared.install(in: config)

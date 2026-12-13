@@ -26,6 +26,9 @@ enum Session {
         var favicon: Data?
         /// Left out for regular tabs (and in sessions saved before pinning existed).
         var pinned: Bool?
+        /// The container it was in, and its history in others (see `Containers`).
+        var container: UUID?
+        var trail: Tab.Trail?
     }
 
     /// Off when windows were opened for testing (SKOLL_URLS / SKOLL_SELFTEST), so a test run never
@@ -61,7 +64,8 @@ enum Session {
         // Older sessions could hold New Tab pages in tabs; the window has its own now.
         for saved in snapshot.tabs where InternalPage(url: saved.url) != .newTab {
             let tab = Tab(restoring: saved.url, title: saved.title, history: saved.history,
-                          favicon: saved.favicon.flatMap(NSImage.init(data:)))
+                          favicon: saved.favicon.flatMap(NSImage.init(data:)),
+                          container: saved.container, trail: saved.trail)
             tab.isPinned = saved.pinned ?? false
             state.restore(tab)
             restored.append(tab)
@@ -120,7 +124,8 @@ enum Session {
         let tabs = state.tabs.compactMap { tab -> TabSnapshot? in
             guard let url = tab.webView?.url ?? tab.url else { return nil }
             return TabSnapshot(url: url, title: tab.title, history: tab.historyData, favicon: tab.faviconPNG,
-                               pinned: tab.isPinned ? true : nil)
+                               pinned: tab.isPinned ? true : nil,
+                               container: tab.container, trail: tab.trail.isEmpty ? nil : tab.trail)
         }
         // Index among the saved tabs (blank tabs aren't saved).
         let saved = state.tabs.filter { ($0.webView?.url ?? $0.url) != nil }
@@ -132,11 +137,13 @@ enum Session {
 
 extension Tab {
     /// A tab from a saved session: shows its title and favicon, loads only when first displayed.
-    convenience init(restoring url: URL, title: String, history: Data?, favicon: NSImage?) {
+    convenience init(restoring url: URL, title: String, history: Data?, favicon: NSImage?, container: UUID? = nil, trail: Trail? = nil) {
         self.init(url: url)
         self.title = title
         self.favicon = favicon
         self.restoredHistory = history
+        self.container = container
+        if let trail { self.trail = trail }
         self.needsInitialLoad = true
     }
 

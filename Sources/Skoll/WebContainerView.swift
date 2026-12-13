@@ -14,7 +14,7 @@ final class WebContainerView: NSView {
     /// one that asked: a tab opened from the New Tab page shows its own copy first, then moves on.
     var translucentNewTab = false { didSet { updateGeometry() } }
     private var seeThrough: Bool {
-        (translucentNewTab && (webView === baseWebView || InternalPage(url: webView?.url) == .newTab))
+        (translucentNewTab && (webView === baseWebView || (InternalPage(url: webView?.url) == .newTab && webView?.url != Tab.crossingURL)))
             || (webView as? TabWebView)?.isSeeThrough == true
     }
 

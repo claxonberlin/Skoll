@@ -222,9 +222,10 @@ final class WindowState: NSObject {
         guard let url = tab.webView?.url ?? tab.url, let undo = controller?.window?.undoManager else { return }
         if let webView = tab.webView, webView.backForwardList.currentItem == nil { return }
         let title = tab.title, history = tab.historyData, favicon = tab.favicon, pinned = tab.isPinned
+        let container = tab.container, trail = tab.trail
         undo.registerUndo(withTarget: self) { state in
             MainActor.assumeIsolated {
-                let restored = Tab(restoring: url, title: title, history: history, favicon: favicon)
+                let restored = Tab(restoring: url, title: title, history: history, favicon: favicon, container: container, trail: trail)
                 restored.isPinned = pinned
                 restored.windowState = state
                 // Pinned tabs stay among the pinned ones, regular tabs among the regular ones.

@@ -94,7 +94,9 @@ final class InternalPages: NSObject, WKURLSchemeHandler {
         else { return finish(task, status: 403) }
 
         let path = url.path(percentEncoded: false)
-        if path.hasPrefix("/_icon/") {
+        if url == Tab.crossingURL {
+            finish(task, data: Data("<!DOCTYPE html><title></title>".utf8), mime: "text/html; charset=utf-8")
+        } else if path.hasPrefix("/_icon/") {
             let host = String(path.dropFirst("/_icon/".count)).lowercased()
             Task {
                 let icon = await IconStore.shared.icon(for: host)
@@ -228,6 +230,7 @@ private final class PageBridge: NSObject, WKScriptMessageHandlerWithReply {
         let args = body["args"] as? [String: Any] ?? [:]
         do {
             if command.hasPrefix("privacy.") { return (try await Privacy.run(command, args: args), nil) }
+            if command.hasPrefix("containers.") { return (try await Containers.run(command, args: args), nil) }
             return (try PageCommands.run(command, args: args, from: message.webView), nil)
         } catch {
             return (nil, String(describing: error))

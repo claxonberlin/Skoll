@@ -136,6 +136,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             // and whether its URL field is open all decide what the content area shows.
             _ = state.activeTab
             _ = state.activeTab?.url
+            _ = state.activeTab?.webViewSwaps
             _ = state.editingTabID
         } onChange: { [weak self] in
             Task { @MainActor in
