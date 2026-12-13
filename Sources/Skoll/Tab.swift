@@ -41,12 +41,29 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var callFrame: WKFrameInfo?
     /// The page holds the camera, microphone or a screen share, live or muted: the tab shows the call row.
     var isInCall: Bool { camera != .none || microphone != .none || isSharingScreen }
-    /// The rows under the title (media or call, transfers) are folded away with the tab's chevron.
-    /// The find row isn't one of them: it stays until closed with its own x.
-    var rowsFolded = false
-    /// There's a media, call, notification or transfer row under the title to fold in or out (on the
-    /// New Tab tab: the favourite bookmarks).
-    var hasRows: Bool { isInCall || media != nil || showsNotificationRow || !transfers.isEmpty || !favoriteRows.isEmpty }
+    /// Rich Tabs: rows folded (true) or unfolded (false) with the tab's chevron, until they go away. The others
+    /// follow Settings ▸ Tabs (see `RichTabs`).
+    var foldOverrides: [RichTabKind: Bool] = [:]
+    /// What makes this a Rich Tab: the rows there are under the title, folded or not (on the New Tab tab: the favourite
+    /// bookmarks). The find row isn't one of them: it stays until closed with its own x.
+    var richKinds: Set<RichTabKind> {
+        var kinds: Set<RichTabKind> = []
+        // A call also plays sound; its row replaces the media row.
+        if isInCall { kinds.insert(.call) } else if media != nil { kinds.insert(.media) }
+        if showsNotificationRow { kinds.insert(.notifications) }
+        if !transfers.isEmpty { kinds.insert(.transfers) }
+        if !favoriteRows.isEmpty { kinds.insert(.favorites) }
+        return kinds
+    }
+    var isRich: Bool { !richKinds.isEmpty }
+    /// The rows showing under the title: there, and not folded away.
+    var unfoldedKinds: Set<RichTabKind> {
+        richKinds.filter { !(foldOverrides[$0] ?? !RichTabs.shared[unfolds: $0]) }
+    }
+    /// The chevron: folds every row there is now, or brings them all back.
+    func setFolded(_ folded: Bool) {
+        for kind in richKinds { foldOverrides[kind] = folded }
+    }
     /// The New Tab tab's rows: the Favourites bookmarks folder, in its order.
     var favoriteRows: [Bookmarks.Item] { isNewTabEntry ? Bookmarks.shared.items(in: Bookmarks.favoritesID) : [] }
     /// Pinned tabs stay at the top of the sidebar, above the ruler, and don't scroll.
@@ -292,7 +309,7 @@ final class Tab: NSObject, Identifiable {
     /// The find row is open and showing (not folded away).
     var showsFindRow: Bool { isFinding && !findFolded }
     /// A row shows under the title (find, call, media, notifications, transfers), unfolded.
-    var showsRows: Bool { showsFindRow || (hasRows && !rowsFolded) }
+    var isUnfolded: Bool { showsFindRow || !unfoldedKinds.isEmpty }
 
     /// Opens the find row, or unfolds it, and puts the cursor in it.
     func beginFind() {
@@ -374,7 +391,7 @@ final class Tab: NSObject, Identifiable {
 
     /// The title without the count, while the notification row shows it.
     var displayTitle: String {
-        guard titleCount != nil, showsNotificationRow, !rowsFolded, let base = titleCounter.base, !base.isEmpty
+        guard titleCount != nil, unfoldedKinds.contains(.notifications), let base = titleCounter.base, !base.isEmpty
         else { return title }
         return base
     }

@@ -242,7 +242,7 @@ private struct PinnedTabs: View {
         let tabs = state.pinnedTabs
         let spacing = Tokens.pinnedColumnSpacing
         let fit = Int((width + spacing) / (Tokens.pinnedTabMinWidth + spacing))
-        let rows = Self.rows(fullWidth: tabs.map(\.showsRows), fit: fit)
+        let rows = Self.rows(fullWidth: tabs.map(\.isUnfolded), fit: fit)
         // Where each tab sits in its row: a divider before every tab but the first.
         let firstInRow = Set(rows.indices.map { rows[..<$0].reduce(0, +) })
         PinnedRowsLayout(rows: rows, spacing: spacing, rowSpacing: Tokens.tabSpacing) {
@@ -383,10 +383,10 @@ private struct TabRow: View {
     private var isEditing: Bool { state.editingTabID == tab.id }
     /// On the active tab the find row doesn't get a chevron (its x closes it); on a background tab
     /// it folds in and out like any other row.
-    private var hasFoldableRows: Bool { tab.hasRows || (!isActive && tab.isFinding) }
-    private var showsChevron: Bool { hasFoldableRows && !isEditing && !asButton && (hovering || isFolded) }
+    private var isFoldable: Bool { tab.isRich || (!isActive && tab.isFinding) }
+    private var showsChevron: Bool { isFoldable && !isEditing && !asButton && (hovering || isFolded) }
     /// Something under the title is folded away: the chevron points down and unfolds it all.
-    private var isFolded: Bool { (tab.hasRows && tab.rowsFolded) || tab.findFolded }
+    private var isFolded: Bool { tab.unfoldedKinds != tab.richKinds || tab.findFolded }
     /// Pressed or being dragged: shows the platter. The shadow only comes once it moves.
     /// Not Skoll's pages: they can't be dragged.
     private var isLifted: Bool { lift.isLifted(tab.id) && !tab.isSkollPage }
@@ -412,14 +412,15 @@ private struct TabRow: View {
                     .padding(.bottom, Tokens.mediaRowBottomPadding)
                     .transition(.opacity)
             }
+            let rows = tab.unfoldedKinds
             // A call also plays sound; its row replaces the media row.
-            if tab.isInCall && !tab.rowsFolded {
+            if rows.contains(.call) {
                 CallRow(tab: tab, isActive: isActive)
                     .frame(height: Tokens.mediaRowHeight)
                     .padding(.top, -Tokens.mediaRowPullUp)
                     .padding(.bottom, Tokens.mediaRowBottomPadding)
                     .transition(.opacity)
-            } else if tab.media != nil && !tab.rowsFolded {
+            } else if rows.contains(.media) {
                 MediaRow(tab: tab, isActive: isActive)
                     .frame(height: Tokens.mediaRowHeight)
                     .padding(.top, -Tokens.mediaRowPullUp)
@@ -427,8 +428,8 @@ private struct TabRow: View {
                     .transition(.opacity)
             }
             // The count of unread notifications and the latest one.
-            let rowAbove = tab.media != nil || tab.isInCall || tab.isFinding
-            if tab.showsNotificationRow && !tab.rowsFolded {
+            let rowAbove = rows.contains(.media) || rows.contains(.call) || tab.showsFindRow
+            if rows.contains(.notifications) {
                 NotificationRow(tab: tab, isActive: isActive)
                     .frame(height: Tokens.mediaRowHeight)
                     .padding(.top, rowAbove ? -Tokens.mediaRowBottomPadding : -Tokens.mediaRowPullUp)
@@ -437,20 +438,20 @@ private struct TabRow: View {
             }
             // One row per download or upload, under the other rows.
             let transfers = tab.transfers
-            if !transfers.isEmpty && !tab.rowsFolded {
+            if rows.contains(.transfers) {
                 VStack(spacing: 0) {
                     ForEach(transfers) { entry in
                         TransferRow(entry: entry, isActive: isActive)
                             .frame(height: Tokens.mediaRowHeight)
                     }
                 }
-                .padding(.top, rowAbove || tab.showsNotificationRow ? -Tokens.mediaRowBottomPadding : -Tokens.mediaRowPullUp)
+                .padding(.top, rowAbove || rows.contains(.notifications) ? -Tokens.mediaRowBottomPadding : -Tokens.mediaRowPullUp)
                 .padding(.bottom, Tokens.mediaRowBottomPadding)
                 .transition(.opacity)
             }
             // The New Tab tab: one row per favourite bookmark (edited on the Bookmarks page).
             let favorites = tab.favoriteRows
-            if !favorites.isEmpty && !tab.rowsFolded && suggestions.isEmpty && !asButton {
+            if rows.contains(.favorites) && suggestions.isEmpty && !asButton {
                 FavoriteRows(items: favorites) { url, title in state.openFromNewTab(url, title: title) }
                 .padding(.top, Tokens.favoriteRowsGap - Tokens.mediaRowPullUp)
                 .padding(.bottom, Tokens.mediaRowBottomPadding)
@@ -490,14 +491,16 @@ private struct TabRow: View {
         .animation(.snappy(duration: 0.25), value: tab.isInCall)
         .animation(.snappy(duration: 0.25), value: tab.transfers.map(\.id))
         .animation(.snappy(duration: 0.25), value: tab.favoriteRows.map(\.id))
-        .animation(.snappy(duration: 0.25), value: tab.rowsFolded)
+        .animation(.snappy(duration: 0.25), value: tab.unfoldedKinds)
         .animation(.snappy(duration: 0.25), value: tab.findFolded)
         .animation(.snappy(duration: 0.25), value: tab.isFinding)
         .animation(.snappy(duration: 0.25), value: tab.showsNotificationRow)
         .animation(.snappy(duration: 0.2), value: suggestions.map(\.id))
         .onChange(of: isEditing) { query = ""; selectedSuggestion = nil }
-        // Rows that come later start unfolded.
-        .onChange(of: tab.hasRows) { _, hasRows in if !hasRows { tab.rowsFolded = false } }
+        // A row that went away starts as Settings says when it comes back.
+        .onChange(of: tab.richKinds) { old, new in
+            for kind in old.subtracting(new) { tab.foldOverrides[kind] = nil }
+        }
         // The find row folds away when the tab goes to the background and comes back with it.
         .onChange(of: isActive) { _, active in
             guard tab.isFinding else { return }
@@ -567,15 +570,15 @@ private struct TabRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Folds the rows under the title in and out; the favicon closes the tab. Folded, it
+            // Folds a Rich Tab's rows in and out; the favicon closes the tab. Folded, it
             // stays visible so the hidden rows aren't forgotten.
             if showsChevron {
                 Button {
                     if isFolded {
-                        tab.rowsFolded = false
+                        tab.setFolded(false)
                         tab.findFolded = false
                     } else {
-                        if tab.hasRows { tab.rowsFolded = true }
+                        tab.setFolded(true)
                         if !isActive && tab.isFinding { tab.findFolded = true }
                     }
                 } label: {
@@ -593,7 +596,7 @@ private struct TabRow: View {
                 .foregroundStyle(.secondary)
                 .onHover { chevronHovering = $0 }
                 .notLifting()
-                .help(isFolded ? "Show Rows" : "Hide Rows")
+                .help(isFolded ? "Unfold Rich Tab" : "Fold Rich Tab")
             }
         }
         .padding(.leading, Tokens.tabHorizontalPadding)
@@ -613,7 +616,7 @@ private struct TabRow: View {
         let raised = isActive || isLifted
         let dark = colorScheme == .dark
         // Experiment: a very faint outline groups an unfolded background tab with its rows.
-        let outlined = !raised && !asButton && ((tab.hasRows && !tab.rowsFolded) || tab.showsFindRow)
+        let outlined = !raised && !asButton && tab.isUnfolded
         return shape
             // Raised: a flat fill on the glass sidebar (glass on glass reads as muddy).
             .fill(raised ? (dark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
@@ -1563,7 +1566,7 @@ private struct Favicon: View {
     /// Media playing with its row folded away: its bars stand in for the favicon, until it's paused.
     private var foldedMedia: MediaState? {
         guard let media = tab.media, media.isPlaying,
-              !tab.isInCall, tab.rowsFolded else { return nil }
+              tab.richKinds.contains(.media), !tab.unfoldedKinds.contains(.media) else { return nil }
         return media
     }
 

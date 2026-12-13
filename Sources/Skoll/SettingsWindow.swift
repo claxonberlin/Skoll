@@ -268,6 +268,7 @@ private struct TabsSettings: View {
     @AppStorage("settings.newTabAtTop") private var newTabAtTop = true
     @AppStorage(Backgrounds.settingKey) private var newTabBackground = Backgrounds.Provider.all.rawValue
     @AppStorage(Backgrounds.underSidebarKey) private var gradientUnderSidebar = false
+    @Bindable private var folding = RichTabs.shared
     @AppStorage("settings.mediaRows") private var mediaRows = true
     @AppStorage("settings.openLinksInBackground") private var background = true
     @AppStorage("settings.cmdClickNewTab") private var cmdClick = true
@@ -300,6 +301,16 @@ private struct TabsSettings: View {
                 Text("New Tab")
             } footer: {
                 Text("A new background every hour: light ones in light mode, dark ones in dark mode.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                ForEach(RichTabKind.allCases, id: \.rawValue) { kind in
+                    Toggle(kind.name, isOn: $folding[unfolds: kind])
+                }
+            } header: {
+                Text("Rich Tabs")
+            } footer: {
+                Text("Rich Tabs show extra controls under their title. Those turned on here unfold automatically; the others stay folded until you click the tab’s chevron.")
                     .foregroundStyle(.secondary)
             }
             Section("Opening") {
