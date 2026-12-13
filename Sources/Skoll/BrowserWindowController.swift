@@ -51,7 +51,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         sidebar.safeAreaRegions = []
         rootView.install(sidebar: sidebar)
         rootView.onLayout = { [weak self] in self?.layoutTrafficLights() }
+        observeTitlebar()
         observeActiveTab()
+        observeTitle()
         observeBackdropSetting()
         showWindowGradient()
     }
@@ -128,6 +130,34 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         showActiveTab()
     }
 
+    /// The window is named after its active tab. The title bar doesn't show it, but the Window menu,
+    /// the Dock and Mission Control do.
+    private func observeTitle() {
+        let title = withObservationTracking {
+            state.activeTab?.displayTitle ?? ""
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeTitle() }
+        }
+        let name = title.isEmpty ? "New Tab" : Self.shortened(title)
+        guard let window, window.title != name else { return }
+        window.title = name
+        // Setting it resets the title bar: straight back, so the traffic lights never jump.
+        layoutTrafficLights()
+    }
+
+    /// At most 45 characters, cut between words where possible: a long title makes the whole Window menu wide.
+    private static func shortened(_ title: String, to limit: Int = 45) -> String {
+        guard title.count > limit else { return title }
+        var cut = title.prefix(limit - 1)
+        // Not when that would drop much more than a word (one long word, or a language without spaces).
+        if !title[cut.endIndex].isWhitespace, let space = cut.lastIndex(where: \.isWhitespace),
+           cut.distance(from: cut.startIndex, to: space) > limit * 2 / 3 {
+            cut = cut[..<space]
+        }
+        while let last = cut.last, last.isWhitespace || ",;:|–—-(".contains(last) { cut.removeLast() }
+        return cut + "…"
+    }
+
     private func showActiveTab() {
         if rootView.content.baseWebView == nil { rootView.content.baseWebView = newTabView }
         guard let tab = state.activeTab else { rootView.content.show(nil); return }
@@ -178,6 +208,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         for (index, button) in [close, mini, zoom].enumerated() {
             let origin = NSPoint(x: Tokens.trafficLightLeading + CGFloat(index) * (size.width + gap), y: y)
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
+        }
+    }
+
+    /// AppKit also lays the title bar out again by itself, as when the window's title changes: back to
+    /// the full width, over the top of the page, where dragging then moves the window instead of
+    /// selecting text. So it's put back whenever it or a button moves.
+    private func observeTitlebar() {
+        guard let close = window?.standardWindowButton(.closeButton),
+              let titlebarView = close.superview, let container = titlebarView.superview else { return }
+        for view in [close, titlebarView, container] {
+            view.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(titlebarMoved), name: NSView.frameDidChangeNotification, object: view)
+        }
+    }
+
+    /// Once AppKit is done: it moves the buttons after the bar, so placing them halfway wouldn't last.
+    private var titlebarPlacementPending = false
+    @objc private func titlebarMoved() {
+        guard !titlebarPlacementPending else { return }
+        titlebarPlacementPending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.titlebarPlacementPending = false
+            self?.layoutTrafficLights()
         }
     }
 

@@ -79,6 +79,7 @@ enum SelfTest {
         }
         report["checks"] = checks
         if env["SKOLL_PAGES_SELFTEST"] != nil { report["pages"] = await checkPages(in: controller) }
+        if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
         report["tabViews"] = state.tabs.map { tab -> String in
             guard let view = tab.webView else { return "(no view) \(tab.url?.absoluteString ?? "")" }
@@ -91,6 +92,32 @@ enum SelfTest {
             try? data.write(to: output)
         }
         NSLog("Skoll self-test written to \(output.path)")
+    }
+
+    /// The title bar must stay over the sidebar: over the page, dragging there would move the window
+    /// instead of selecting text. Checked after each thing that makes AppKit lay it out again.
+    private static func checkTitlebar(in controller: BrowserWindowController) async -> [String: Any] {
+        guard let window = controller.window, let close = window.standardWindowButton(.closeButton),
+              let container = close.superview?.superview, let frameView = window.contentView?.superview else { return ["error": "no title bar"] }
+        controller.state.newTab(url: URL(string: "https://example.com/")!)
+        try? await Task.sleep(for: .seconds(3))
+        func measure() -> String {
+            let size = window.frame.size
+            // What a click lands on near the top of the page.
+            let hit = frameView.hitTest(NSPoint(x: size.width * 0.6, y: size.height - 24))
+            return "titlebar \(container.frame), closeButton \(close.frame.origin), hit \(hit.map { "\(type(of: $0)) movesWindow=\($0.mouseDownCanMoveWindow)" } ?? "nil")"
+        }
+        var result: [String: Any] = ["0 start": measure()]
+        controller.state.activeTab?.title = "Another title"
+        try? await Task.sleep(for: .milliseconds(30))
+        result["1 title changed, at once"] = measure()
+        try? await Task.sleep(for: .seconds(1))
+        result["2 title changed, settled"] = measure()
+        window.title = "Set directly"
+        result["3 title set, same turn"] = measure()
+        try? await Task.sleep(for: .seconds(1))
+        result["4 title set, settled"] = measure()
+        return result
     }
 
     /// Closing a tab and undoing it (⌘Z) brings it back at the same place, with the same address.
