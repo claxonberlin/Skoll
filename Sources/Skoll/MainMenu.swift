@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Menu bar and keyboard shortcuts. Actions route to the key browser window.
 enum MainMenu {
@@ -19,13 +20,22 @@ enum MainMenu {
             $0.addItem(withTitle: "Quit Skoll", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         }
 
-        main.addSubmenu("File") {
+        // Site: everything that acts on the current tab, in the words of its right-click menu (TabMenu).
+        main.addSubmenu("Site") {
             $0.addItem(target.item("New Tab", "t", #selector(MenuTarget.newTab)))
-            $0.addItem(target.item("New Window", "n", #selector(MenuTarget.newWindow)))
-            $0.addItem(target.item("Open Location…", "l", #selector(MenuTarget.openLocation)))
+            $0.addItem(target.item("Edit Address…", "l", #selector(MenuTarget.editAddress)))
+            $0.addItem(target.item("Copy Address", "", #selector(MenuTarget.copyAddress)))
             $0.addItem(.separator())
+            $0.addItem(target.item("Back", "[", #selector(MenuTarget.goBack)))
+            $0.addItem(target.item("Forward", "]", #selector(MenuTarget.goForward)))
+            $0.addItem(target.item("Reload", "r", #selector(MenuTarget.reload)))
+            $0.addItem(.separator())
+            $0.addItem(target.item("Find in Page…", "f", #selector(MenuTarget.find)))
+            $0.addItem(target.item("Find Next", "g", #selector(MenuTarget.findNext)))
+            $0.addItem(target.item("Find Previous", "G", #selector(MenuTarget.findPrevious)))
+            $0.addItem(.separator())
+            $0.addItem(target.item("Pin Tab", "", #selector(MenuTarget.togglePin)))
             $0.addItem(target.item("Close Tab", "w", #selector(MenuTarget.closeTab)))
-            $0.addItem(target.item("Close Window", "W", #selector(MenuTarget.closeWindow)))
         }
 
         main.addSubmenu("Edit") {
@@ -36,16 +46,11 @@ enum MainMenu {
             $0.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
             $0.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
             $0.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-            $0.addItem(.separator())
-            $0.addItem(target.item("Find…", "f", #selector(MenuTarget.find)))
-            $0.addItem(target.item("Find Next", "g", #selector(MenuTarget.findNext)))
-            $0.addItem(target.item("Find Previous", "G", #selector(MenuTarget.findPrevious)))
         }
 
-        main.addSubmenu("View") {
-            $0.addItem(target.item("Reload", "r", #selector(MenuTarget.reload)))
-            $0.addItem(.separator())
-            // Appearance: follow the Mac, or always light or dark.
+        main.addSubmenu("Appearance") {
+            // Follow the Mac, or always light or dark.
+            $0.addItem(.sectionHeader(title: "Mode"))
             for (title, value) in [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")] {
                 let item = target.item(title, "", #selector(MenuTarget.setAppearance(_:)))
                 item.representedObject = value
@@ -53,78 +58,83 @@ enum MainMenu {
             }
             $0.addItem(.separator())
             // Sidebar width: three fixed sizes, shared by all windows.
+            $0.addItem(.sectionHeader(title: "Sidebar"))
             for size in SidebarSize.allCases {
                 let item = target.item(size.title, "", #selector(MenuTarget.setSidebarSize(_:)))
                 item.representedObject = size.rawValue
                 $0.addItem(item)
             }
             $0.addItem(.separator())
+            $0.addItem(.sectionHeader(title: "Background"))
             $0.addItem(target.item("Next Background", "", #selector(MenuTarget.nextBackground)))
-            $0.addItem(.separator())
-            $0.addItem(.separator())
-            let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
-            fullScreen.keyEquivalentModifierMask = [.command, .control]
-            $0.addItem(fullScreen)
         }
 
         main.addSubmenu("History") {
-            $0.addItem(target.item("Back", "[", #selector(MenuTarget.goBack)))
-            $0.addItem(target.item("Forward", "]", #selector(MenuTarget.goForward)))
+            $0.addItem(target.item("Open History", "H", #selector(MenuTarget.showHistory)))
             $0.addItem(.separator())
-            $0.addItem(target.item("Show All History", "y", #selector(MenuTarget.showHistory)))
-            $0.addItem(.separator())
-            $0.addItem(target.item("Clear History", "", #selector(MenuTarget.clearHistory)))
+            $0.addItem(target.item("Clear History…", "", #selector(MenuTarget.clearHistory)))
         }
 
-        // Bookmarks: two fixed items, then the favorites and folders (rebuilt as the menu opens).
+        // Bookmarks: Open and Add, then the favorites and folders (rebuilt as the menu opens).
         main.addSubmenu("Bookmarks") {
-            let show = target.item("Open Bookmarks", "b", #selector(MenuTarget.showBookmarks))
-            show.keyEquivalentModifierMask = [.command, .option]
-            $0.addItem(show)
+            $0.addItem(target.item("Open Bookmarks", "B", #selector(MenuTarget.showBookmarks)))
+            $0.addItem(.separator())
             $0.addItem(target.item("Add Bookmark", "d", #selector(MenuTarget.toggleBookmark)))
             $0.delegate = BookmarksMenu.shared
         }
 
-        // Safety: the active blockers, the password managers to pick from, and the Safety page
+        // Safety: the Safety page, then the active blockers and the password managers to pick from
         // (rebuilt as it opens).
-        main.addSubmenu("Safety") { $0.delegate = SafetyMenu.shared }
+        main.addSubmenu("Safety") {
+            $0.addItem(target.item("Open Safety", "S", #selector(MenuTarget.showSafety(_:))))
+            $0.addItem(.separator())
+            $0.delegate = SafetyMenu.shared
+        }
 
         main.addSubmenu("Window") {
+            $0.addItem(target.item("New Window", "n", #selector(MenuTarget.newWindow)))
+            $0.addItem(target.item("Close Window", "W", #selector(MenuTarget.closeWindow)))
+            $0.addItem(.separator())
             $0.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
             $0.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-            $0.addItem(.separator())
-            let header = NSMenuItem(title: "Demo Windows", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            $0.addItem(header)
+            let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            fullScreen.keyEquivalentModifierMask = [.command, .control]
+            $0.addItem(fullScreen)
+            // macOS lists the open windows below, by title (see BrowserWindowController.observeTitle).
+            NSApp.windowsMenu = $0
+        }
+
+        // Develop: shown while Settings ▸ Advanced ▸ Show features for web developers is on.
+        let develop = main.addSubmenu("Develop") {
+            $0.addItem(.sectionHeader(title: "Demo Windows"))
             for demo in DemoWindow.allCases {
                 let item = target.item(demo.title, "", #selector(MenuTarget.openDemoWindow(_:)))
                 item.representedObject = demo.rawValue
-                item.indentationLevel = 1
                 $0.addItem(item)
             }
             $0.addItem(.separator())
             // The project's test pages (TestPages/), served by `python3 TestPages/server.py`.
-            let tests = NSMenuItem(title: "Test Pages", action: nil, keyEquivalent: "")
-            tests.isEnabled = false
-            $0.addItem(tests)
+            $0.addItem(.sectionHeader(title: "Test Pages"))
             for (title, file) in MenuTarget.testPages {
                 let item = target.item(title, "", #selector(MenuTarget.openTestPage(_:)))
                 item.representedObject = file
-                item.indentationLevel = 1
                 $0.addItem(item)
             }
         }
+        target.showDevelopMenu(develop)
         return main
     }
 }
 
 private extension NSMenu {
-    func addSubmenu(_ title: String, _ build: (NSMenu) -> Void) {
+    @discardableResult
+    func addSubmenu(_ title: String, _ build: (NSMenu) -> Void) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let menu = NSMenu(title: title)
         build(menu)
         item.submenu = menu
         addItem(item)
+        return item
     }
 }
 
@@ -137,18 +147,55 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         return item
     }
 
+    private var developItem: NSMenuItem?
+
+    /// Keeps the Develop menu's visibility in step with its setting.
+    func showDevelopMenu(_ item: NSMenuItem) {
+        developItem = item
+        updateDevelopMenu()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: nil)
+    }
+
+    /// Posted on whichever thread changed the setting.
+    @objc private func defaultsChanged() {
+        DispatchQueue.main.async { MenuTarget.shared.updateDevelopMenu() }
+    }
+
+    private func updateDevelopMenu() {
+        let hidden = !UserDefaults.standard.bool(forKey: "settings.developer")
+        if developItem?.isHidden != hidden { developItem?.isHidden = hidden }
+    }
+
     private var state: WindowState? { Browser.shared.keyWindowController?.state }
 
     @objc func showSettings() { SettingsWindow.shared.show() }
     @objc func newTab() { state?.newTab(editing: true) }
     @objc func newWindow() { Browser.shared.openWindow() }
-    @objc func openLocation() { if let tab = state?.activeTab { state?.beginEditing(tab) } }
+    @objc func editAddress() { if let tab = state?.activeTab { state?.beginEditing(tab) } }
     @objc func closeTab() { if let tab = state?.activeTab { state?.close(tab) } }
+    @objc func copyAddress() {
+        guard let url = state?.activeTab?.url else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+    }
+    @objc func togglePin() {
+        guard let state, let tab = state.activeTab else { return }
+        withAnimation(.snappy(duration: 0.25)) { state.setPinned(!tab.isPinned, tab) }
+    }
     @objc func closeWindow() { Browser.shared.keyWindowController?.close() }
     @objc func reload() { state?.activeTab?.reloadOrStop() }
     @objc func goBack() { state?.activeTab?.goBack() }
     @objc func goForward() { state?.activeTab?.goForward() }
-    @objc func clearHistory() { History.shared.clear() }
+    /// Asks first, in the History page's words: nothing brings the history back.
+    @objc func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Clear all history?"
+        alert.informativeText = "Every site you visited will be forgotten, along with the suggestions they give in the address field."
+        alert.addButton(withTitle: "Clear History").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { History.shared.clear() }
+    }
     @objc func showHistory() { state?.show(.history) }
     @objc func showBookmarks() { state?.show(.bookmarks) }
 
@@ -240,20 +287,32 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         if item.action == #selector(nextBackground) {
             return Backgrounds.shared.canSkip
         }
+        let tab = state?.activeTab
         switch item.action {
+        case #selector(reload):
+            item.title = tab?.isLoading == true ? "Stop Loading" : "Reload"
+            return tab?.url != nil
+        case #selector(copyAddress):
+            return tab?.address.map { !$0.isFile } ?? false
+        case #selector(togglePin):
+            // A blank tab can't be pinned (see TabMenu), nor can Skoll's pages.
+            item.title = tab?.isPinned == true ? "Unpin Tab" : "Pin Tab"
+            return tab.map { $0.isPinned || ($0.url != nil && !$0.isSkollPage) } ?? false
+        case #selector(find):
+            item.title = tab?.showsFindRow == true ? "Hide Find" : "Find in Page…"
+            return tab?.url != nil
         case #selector(goBack): return state?.activeTab?.canGoBack == true
         case #selector(goForward): return state?.activeTab?.canGoForward == true
-        case #selector(find): return state?.activeTab?.url != nil
-        case #selector(findNext), #selector(findPrevious): return state?.activeTab?.showsFindRow == true
+        case #selector(findNext), #selector(findPrevious): return tab?.showsFindRow == true
         default: return true
         }
     }
 }
 
-/// The Bookmarks menu below its two fixed items: Favorites, then a submenu per folder.
+/// The Bookmarks menu below its fixed items (Open, a divider, Add): Favorites, then a submenu per folder.
 final class BookmarksMenu: NSObject, NSMenuDelegate {
     static let shared = BookmarksMenu()
-    private static let fixedItems = 2
+    private static let fixedItems = 3
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         while menu.items.count > Self.fixedItems { menu.removeItem(at: Self.fixedItems) }
@@ -301,15 +360,16 @@ final class BookmarksMenu: NSObject, NSMenuDelegate {
     }
 }
 
-/// Safety: the active blockers, each opening its settings; the installed password managers and None
-/// to pick from; then the Safety page.
+/// The Safety menu below its fixed items (Open, a divider): the active blockers, each opening its
+/// settings, then the installed password managers and None to pick from.
 final class SafetyMenu: NSObject, NSMenuDelegate {
     static let shared = SafetyMenu()
+    private static let fixedItems = 2
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let target = MenuTarget.shared
         let providers = Browser.shared.providers
-        menu.removeAllItems()
+        while menu.items.count > Self.fixedItems { menu.removeItem(at: Self.fixedItems) }
         func heading(_ title: String) {
             menu.addItem(NSMenuItem.sectionHeader(title: title))
         }
@@ -339,13 +399,10 @@ final class SafetyMenu: NSObject, NSMenuDelegate {
         let more = target.item("Get More Password Managers…", "", #selector(MenuTarget.showSafety(_:)))
         more.representedObject = "get-more"
         menu.addItem(more)
-
-        menu.addItem(.separator())
-        menu.addItem(target.item("Open Safety", "", #selector(MenuTarget.showSafety(_:))))
     }
 }
 
-/// View ▸ Auto / Light / Dark: Skoll follows the Mac's appearance, or keeps to one.
+/// Appearance ▸ Mode: Skoll follows the Mac's appearance, or keeps to one.
 enum Appearance {
     static let key = "settings.appearance"
     static var current: String { UserDefaults.standard.string(forKey: key) ?? "auto" }
@@ -361,7 +418,7 @@ enum Appearance {
     }
 }
 
-/// View ▸ Auto / Small / Medium / Large Sidebar: the sidebar's width in every window. Auto picks
+/// Appearance ▸ Sidebar: the sidebar's width in every window. Auto picks
 /// Small, Medium or Large by the window's width, and is the default.
 enum SidebarSize: String, CaseIterable {
     case auto, small, medium, large
@@ -372,10 +429,10 @@ enum SidebarSize: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .auto: "Auto Sidebar"
-        case .small: "Small Sidebar"
-        case .medium: "Medium Sidebar"
-        case .large: "Large Sidebar"
+        case .auto: "Auto"
+        case .small: "Small"
+        case .medium: "Medium"
+        case .large: "Large"
         }
     }
 

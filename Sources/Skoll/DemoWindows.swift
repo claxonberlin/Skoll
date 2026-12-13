@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-/// Windows for showing Skoll off (Window menu): real, well-known sites in an everyday mix of pinned
+/// Windows for showing Skoll off (Develop menu): real, well-known sites in an everyday mix of pinned
 /// and regular tabs. Each window brings out two of the rows a tab can grow, so no sidebar gets busy:
 ///
 /// - Workday: a video call (Jitsi Meet's pre-join screen takes the camera and microphone) and

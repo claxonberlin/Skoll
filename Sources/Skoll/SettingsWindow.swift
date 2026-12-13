@@ -32,6 +32,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("SkollSettings")
@@ -604,7 +605,7 @@ private struct AdvancedSettings: View {
             Section {
                 Toggle("Show features for web developers", isOn: $developer)
             } footer: {
-                Text("Adds a Develop menu with the Web Inspector and other tools.")
+                Text("Adds a Develop menu with demo windows and test pages.")
                     .foregroundStyle(.secondary)
             }
         }

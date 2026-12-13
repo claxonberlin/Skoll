@@ -16,7 +16,7 @@ enum Tokens {
     static var webCornerRadius: CGFloat { windowCornerRadius - webInset }
 
     // Sidebar
-    /// View ▸ Small / Medium / Large Sidebar. Tabs are the width less 2 × sidebarPadding.
+    /// Appearance ▸ Sidebar ▸ Small / Medium / Large. Tabs are the width less 2 × sidebarPadding.
     /// Small: tabs under 25 ch, so they show the site's name; pinned tabs in one column.
     /// Medium: room for two 15 ch pinned tabs side by side.
     /// Large: still two, with more room for titles (three need 412).
@@ -25,7 +25,7 @@ enum Tokens {
     static let sidebarWidthLarge: CGFloat = 370
     /// How long the sidebar takes to change size.
     static let sidebarResizeDuration: CFTimeInterval = 0.3
-    /// View ▸ Auto Sidebar: the window width from which the sidebar is Medium, then Large.
+    /// Appearance ▸ Sidebar ▸ Auto: the window width from which the sidebar is Medium, then Large.
     static let sidebarAutoMediumFrom: CGFloat = 1100
     static let sidebarAutoLargeFrom: CGFloat = 1840
     static let sidebarPadding: CGFloat = 8

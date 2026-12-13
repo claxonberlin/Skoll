@@ -350,7 +350,7 @@ final class RootView: NSView {
     private var bleeds: Bool { Backgrounds.shared.provider == .system && !content.isSeeThrough }
     private var sidebar: NSView?
 
-    /// Shared by all windows and kept across launches (View ▸ Auto / Small / Medium / Large Sidebar).
+    /// Shared by all windows and kept across launches (Appearance ▸ Sidebar).
     var sidebarSize: SidebarSize = .current {
         didSet { needsLayout = true }
     }
