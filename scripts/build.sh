@@ -11,6 +11,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Skoll"
 cp Support/Info.plist "$APP/Contents/Info.plist"
+cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Skoll's own pages (skoll://…).
 rsync -a --exclude ".DS_Store" Sources/Skoll/Pages/ "$APP/Contents/Resources/Pages/"
 # SwiftPM resource bundles (e.g. the public suffix list used by the filter converter).
