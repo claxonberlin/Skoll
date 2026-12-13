@@ -311,11 +311,12 @@ final class Tab: NSObject, Identifiable {
     /// A row shows under the title (find, call, media, notifications, transfers), unfolded.
     var isUnfolded: Bool { showsFindRow || !unfoldedKinds.isEmpty }
 
-    /// Opens the find row, or unfolds it, and puts the cursor in it.
+    /// Opens the find row, or unfolds it, puts the cursor in it and searches for the page's selection.
     func beginFind() {
         isFinding = true
         findFolded = false
         findFocusRequest += 1
+        findSelection()
     }
 
     func endFind() {
@@ -340,23 +341,26 @@ final class Tab: NSObject, Identifiable {
         }
     }
 
-    /// Use Selection for Find (Cmd-E): searches for the text selected in the page.
-    func findSelection() {
+    /// Searches for the text selected in the page, if any. Not for a selection over several lines:
+    /// matches never span blocks, so it could only come up empty.
+    private func findSelection() {
         guard let webView else { return }
+        let before = findQuery
         webView.evaluateJavaScript("getSelection().toString()", in: nil, in: FindBridge.world) { [weak self] result in
             MainActor.assumeIsolated {
                 guard let self, case .success(let value) = result,
                       let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !text.isEmpty else { return }
-                self.findQuery = text
-                self.beginFind()
+                      !text.isEmpty, !text.contains(where: \.isNewline),
+                      // Closed again, or typed in, before the page answered.
+                      self.showsFindRow, self.findQuery == before else { return }
                 self.find(text, mode: .type)
+                self.findFocusRequest += 1
             }
         }
     }
 
-    func findNext() { if !isFinding { beginFind() } else { find(findQuery) } }
-    func findPrevious() { if !isFinding { beginFind() } else { find(findQuery, mode: .previous) } }
+    func findNext() { if showsFindRow { find(findQuery) } }
+    func findPrevious() { if showsFindRow { find(findQuery, mode: .previous) } }
 
     // MARK: Notifications
 

@@ -40,7 +40,6 @@ enum MainMenu {
             $0.addItem(target.item("Find…", "f", #selector(MenuTarget.find)))
             $0.addItem(target.item("Find Next", "g", #selector(MenuTarget.findNext)))
             $0.addItem(target.item("Find Previous", "G", #selector(MenuTarget.findPrevious)))
-            $0.addItem(target.item("Use Selection for Find", "e", #selector(MenuTarget.findSelection)))
         }
 
         main.addSubmenu("View") {
@@ -185,7 +184,6 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
     }
     @objc func findNext() { state?.activeTab?.findNext() }
     @objc func findPrevious() { state?.activeTab?.findPrevious() }
-    @objc func findSelection() { state?.activeTab?.findSelection() }
 
     @objc func openDemoWindow(_ sender: NSMenuItem) {
         (sender.representedObject as? String).flatMap(DemoWindow.init(rawValue:))?.open()
@@ -255,7 +253,8 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         switch item.action {
         case #selector(goBack): return state?.activeTab?.canGoBack == true
         case #selector(goForward): return state?.activeTab?.canGoForward == true
-        case #selector(find), #selector(findNext), #selector(findPrevious), #selector(findSelection): return state?.activeTab?.url != nil
+        case #selector(find): return state?.activeTab?.url != nil
+        case #selector(findNext), #selector(findPrevious): return state?.activeTab?.showsFindRow == true
         default: return true
         }
     }

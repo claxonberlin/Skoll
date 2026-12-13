@@ -864,8 +864,11 @@ private struct FindField: NSViewRepresentable {
         context.coordinator.tab = tab
         guard context.coordinator.focusedRequest != focusRequest else { return }
         context.coordinator.focusedRequest = focusRequest
-        // The query may have been set from outside (Use Selection for Find).
-        if field.stringValue != tab.findQuery { field.stringValue = tab.findQuery }
+        // The query may have been set from outside (the page's selection): typing replaces it.
+        if field.stringValue != tab.findQuery {
+            field.stringValue = tab.findQuery
+            field.currentEditor()?.selectAll(nil)
+        }
         field.requestFocus()
     }
 
