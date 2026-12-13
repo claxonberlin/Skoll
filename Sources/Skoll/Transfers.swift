@@ -152,9 +152,8 @@ extension Tab {
     /// `opensWhenDone`: a PDF, which opens in the Mac's PDF app once it has downloaded.
     func startDownload(_ download: WKDownload, opensWhenDone: Bool = false) {
         if webView?.backForwardList.currentItem == nil,
-           let windowState, let index = windowState.tabs.firstIndex(where: { $0 === self }), index > 0 {
-            // A tab opened from a pinned tab isn't next to it (it goes first among the regular tabs).
-            let opener = self.opener ?? windowState.tabs[index - 1]
+           let windowState, let index = windowState.tabs.firstIndex(where: { $0 === self }),
+           let opener = self.opener ?? windowState.olderNeighbor(ofTabAt: index) {
             let item = DownloadItem(download, tab: opener)
             item.opensWhenDone = opensWhenDone
             opener.downloads.append(item)

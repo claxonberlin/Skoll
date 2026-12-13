@@ -11,6 +11,9 @@ enum InternalPage: String, CaseIterable {
 
     static let scheme = "skoll"
 
+    /// The pages with a fixed place in the sidebar, right above New Tab, top to bottom.
+    static let sidebarOrder: [InternalPage] = [.history, .bookmarks, .safety]
+
     init?(url: URL?) {
         guard let url, url.scheme?.lowercased() == Self.scheme,
               let host = url.host()?.lowercased() else { return nil }
@@ -343,7 +346,7 @@ enum PageCommands {
             guard let url = URL(string: try string("url")), ["http", "https", InternalPage.scheme].contains(url.scheme?.lowercased() ?? ""),
                   let (state, tab) = context(of: webView) else { throw Failure(description: "Can't open") }
             if args["newTab"] as? Bool == true {
-                state.newTab(url: url, activate: args["background"] as? Bool != true, after: tab)
+                state.newTab(url: url, activate: args["background"] as? Bool != true, from: tab)
             } else if let tab {
                 state.open(url, in: tab)
             }

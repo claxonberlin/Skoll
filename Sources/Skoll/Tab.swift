@@ -7,7 +7,12 @@ import WebKit
 final class Tab: NSObject, Identifiable {
     let id = UUID()
     var title = "New Tab"
-    var url: URL?
+    var url: URL? {
+        didSet {
+            // Going to or leaving one of Skoll's pages moves the tab in or out of their section.
+            if InternalPage(url: oldValue) != internalPage { windowState?.arrangeSections() }
+        }
+    }
     var isLoading = false
     var progress: Double = 0
     var canGoBack = false
@@ -69,6 +74,8 @@ final class Tab: NSObject, Identifiable {
 
     /// One of Skoll's own pages (skoll://bookmarks…).
     var internalPage: InternalPage? { InternalPage(url: url) }
+    /// History, Bookmarks or Safety: listed above New Tab in a fixed order, not pinned or dragged.
+    var isSkollPage: Bool { internalPage.map(InternalPage.sidebarOrder.contains) ?? false }
 
     /// Skoll's pages load only when Skoll asks (typed, menus, links between its own pages), never
     /// because a web page navigated there.
@@ -780,7 +787,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
            action.modifierFlags.contains(.command),
            let url = action.request.url,
            let windowState {
-            windowState.newTab(url: url, activate: action.modifierFlags.contains(.shift), after: self)
+            windowState.newTab(url: url, activate: action.modifierFlags.contains(.shift), from: self)
             decisionHandler(.cancel)
             return
         }
@@ -829,7 +836,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         guard let windowState else { return nil }
-        let tab = windowState.newTab(configuration: configuration, after: self)
+        let tab = windowState.newTab(configuration: configuration, from: self)
         return tab.makeWebViewIfNeeded()
     }
 

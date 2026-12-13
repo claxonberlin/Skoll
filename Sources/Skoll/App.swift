@@ -140,7 +140,9 @@ final class Browser {
         if urls.isEmpty {
             controller.state.newTab(editing: true)
         } else {
-            for (index, url) in urls.enumerated() {
+            // In the order given, top to bottom (new tabs go on top when the New Tab button is there).
+            let indexed = Array(urls.enumerated())
+            for (index, url) in WindowState.newTabAtTop ? indexed.reversed() : indexed {
                 controller.state.newTab(url: url, activate: index == 0)
             }
         }

@@ -247,7 +247,7 @@ final class NewTabRouter: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func open(_ url: URL, newTab: Bool, activate: Bool) {
         guard let state = controller?.state else { return }
         if newTab {
-            state.newTab(url: url, activate: activate, after: state.activeTab)
+            state.newTab(url: url, activate: activate, from: state.activeTab)
         } else if let tab = state.activeTab, tab.isBlank {
             state.open(url, in: tab)
         } else {

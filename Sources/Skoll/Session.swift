@@ -53,15 +53,18 @@ enum Session {
 
     static func restore(_ snapshot: WindowSnapshot, into controller: BrowserWindowController) {
         let state = controller.state
+        // The active tab by the saved order: Skoll's pages may move to their own section on the way in.
+        var restored: [Tab] = []
         // Older sessions could hold New Tab pages in tabs; the window has its own now.
         for saved in snapshot.tabs where InternalPage(url: saved.url) != .newTab {
             let tab = Tab(restoring: saved.url, title: saved.title, history: saved.history,
                           favicon: saved.favicon.flatMap(NSImage.init(data:)))
             tab.isPinned = saved.pinned ?? false
-            state.add(tab)
+            state.restore(tab)
+            restored.append(tab)
         }
-        let index = min(max(snapshot.activeIndex ?? 0, 0), state.tabs.count - 1)
-        if state.tabs.indices.contains(index) { state.activate(state.tabs[index]) }
+        let index = min(max(snapshot.activeIndex ?? 0, 0), restored.count - 1)
+        if restored.indices.contains(index) { state.activate(restored[index]) }
         if let frame = snapshot.frame { controller.window?.setFrame(NSRectFromString(frame), display: false) }
     }
 

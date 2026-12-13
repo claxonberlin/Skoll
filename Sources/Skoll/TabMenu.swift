@@ -64,7 +64,8 @@ enum TabMenu {
         }
         entries.append(.divider)
         // A blank tab can't be pinned: it closes again when left without an address.
-        if let state, tab.isPinned || tab.url != nil {
+        // Skoll's pages have their own fixed place.
+        if let state, tab.isPinned || (tab.url != nil && !tab.isSkollPage) {
             entries.append(.action(tab.isPinned ? "Unpin Tab" : "Pin Tab") {
                 withAnimation(.snappy(duration: 0.25)) { state.setPinned(!tab.isPinned, tab) }
             })

@@ -39,9 +39,22 @@ final class WindowState: NSObject {
 
     /// Settings ▸ Tabs: the New Tab page at the top of the tab list instead of the end.
     static var newTabAtTop: Bool { UserDefaults.standard.object(forKey: "settings.newTabAtTop") as? Bool ?? true }
-    /// Pinned tabs always come first in `tabs`, in their own order.
+    /// `tabs` is in sidebar order: the pinned tabs, then Skoll's pages, then the regular tabs.
     var pinnedTabs: [Tab] { tabs.filter(\.isPinned) }
-    var unpinnedTabs: [Tab] { tabs.filter { !$0.isPinned } }
+    var skollTabs: [Tab] { tabs.filter { $0.isSkollPage && !$0.isPinned } }
+    var unpinnedTabs: [Tab] { tabs.filter { !$0.isPinned && !$0.isSkollPage } }
+
+    /// Puts every tab in its section, with Skoll's pages in their fixed order and the others in the
+    /// order they're in. Skoll's pages are never pinned.
+    func arrangeSections() {
+        for tab in tabs where tab.isPinned && tab.isSkollPage { tab.isPinned = false }
+        let pages = skollTabs
+        let arranged = pinnedTabs + InternalPage.sidebarOrder.flatMap { page in pages.filter { $0.internalPage == page } } + unpinnedTabs
+        guard arranged.map(\.id) != tabs.map(\.id) else { return }
+        tabs = arranged
+        Session.scheduleSave()
+    }
+
     /// A narrow tab's label: its site's name, and when the window has more than one tab of that
     /// site, a letter by their order in the tab list ("Google Mail A", "Google Mail B").
     func siteLabel(for tab: Tab) -> String? {
@@ -53,6 +66,8 @@ final class WindowState: NSObject {
         return "\(name) \(index < letters.count ? String(letters[index]) : String(index + 1))"
     }
     private var pinnedCount: Int { tabs.lazy.filter(\.isPinned).count }
+    /// Where the regular tabs start in `tabs`.
+    private var regularStart: Int { tabs.lazy.filter { $0.isPinned || $0.isSkollPage }.count }
 
     @discardableResult
     func newTab(
@@ -60,7 +75,7 @@ final class WindowState: NSObject {
         configuration: WKWebViewConfiguration? = nil,
         activate: Bool = true,
         editing: Bool = false,
-        after anchor: Tab? = nil
+        from opener: Tab? = nil
     ) -> Tab {
         // No address: that's the New Tab page, of which there's one.
         if url == nil, configuration == nil {
@@ -70,7 +85,7 @@ final class WindowState: NSObject {
         if let url, let existing = Self.focusOpenPage(url) { return existing }
         let tab = Tab(url: url, configuration: configuration)
         let previous = activeTabID
-        add(tab, after: anchor)
+        add(tab, from: opener)
         if let url { tab.load(url) }
         if activate { self.activate(tab) }
         if editing {
@@ -80,20 +95,50 @@ final class WindowState: NSObject {
         return tab
     }
 
-    /// Inserts an existing tab (new, or restored from the last session).
-    func add(_ tab: Tab, after anchor: Tab? = nil) {
+    /// Adds a new regular tab. Newer tabs go closer to the New Tab button (see `indexForNewTab`).
+    private func add(_ tab: Tab, from opener: Tab? = nil) {
+        tab.opener = opener
+        insert(tab, at: indexForNewTab(from: opener))
+    }
+
+    /// Adds a tab from the last session, keeping the order they're restored in.
+    func restore(_ tab: Tab) {
+        insert(tab, at: tab.isPinned ? pinnedCount : tabs.count)
+    }
+
+    private func insert(_ tab: Tab, at index: Int) {
         tab.windowState = self
-        tab.opener = anchor
-        if let anchor, let index = tabs.firstIndex(where: { $0 === anchor }) {
-            // Opened from a pinned tab: first among the regular tabs.
-            tabs.insert(tab, at: anchor.isPinned && !tab.isPinned ? pinnedCount : index + 1)
-        } else if tab.isPinned {
-            tabs.insert(tab, at: pinnedCount)
-        } else {
-            tabs.append(tab)
-        }
+        tabs.insert(tab, at: index)
+        arrangeSections()
         Extensions.shared.tabOpened(tab)
         Session.scheduleSave()
+    }
+
+    /// Where a new tab goes: with the New Tab button at the top, above the tab it was opened from
+    /// and above the ones opened from that tab earlier; with the button at the end, below them.
+    /// Without an opener (or from a pinned tab or Skoll's pages, which have their own sections): right by the button.
+    private func indexForNewTab(from opener: Tab?) -> Int {
+        let atTop = Self.newTabAtTop
+        guard let opener, !opener.isPinned, !opener.isSkollPage, let index = tabs.firstIndex(where: { $0 === opener }) else {
+            return atTop ? regularStart : tabs.count
+        }
+        func cameFromOpener(_ tab: Tab) -> Bool {
+            !tab.isPinned && !tab.isSkollPage && sequence(first: tab, next: \.opener).dropFirst().contains { $0 === opener }
+        }
+        if atTop {
+            var start = index
+            while start > 0, cameFromOpener(tabs[start - 1]) { start -= 1 }
+            return start
+        }
+        var end = index + 1
+        while end < tabs.count, cameFromOpener(tabs[end]) { end += 1 }
+        return end
+    }
+
+    /// The tab next to this one on the side away from the New Tab button.
+    func olderNeighbor(ofTabAt index: Int) -> Tab? {
+        let neighbor = Self.newTabAtTop ? index + 1 : index - 1
+        return tabs.indices.contains(neighbor) ? tabs[neighbor] : nil
     }
 
     /// Pinning moves the tab to the end of the pinned tabs; unpinning, to the top of the regular ones.
@@ -102,6 +147,7 @@ final class WindowState: NSObject {
         tabs.remove(at: index)
         tab.isPinned = pinned
         tabs.insert(tab, at: pinnedCount)
+        arrangeSections()
         Session.scheduleSave()
     }
 
@@ -139,6 +185,7 @@ final class WindowState: NSObject {
         guard changesPin || reordered.map(\.id) != tabs.map(\.id) else { return }
         for tab in moving { tab.isPinned = pinned }
         tabs = reordered
+        arrangeSections()
         Session.scheduleSave()
     }
 
@@ -149,6 +196,8 @@ final class WindowState: NSObject {
         if editingTabID == tab.id { editingTabID = nil }
         rememberClosed(tab, at: index)
         tabs.remove(at: index)
+        // Tabs it opened now count as opened from where it came from, so they stay grouped.
+        for child in tabs where child.opener === tab { child.opener = tab.opener }
         Extensions.shared.tabClosed(tab)
         tab.tearDown()
         Session.scheduleSave()
@@ -182,6 +231,7 @@ final class WindowState: NSObject {
                 let pinnedCount = state.pinnedCount
                 let at = pinned ? min(index, pinnedCount) : min(max(index, pinnedCount), state.tabs.count)
                 state.tabs.insert(restored, at: at)
+                state.arrangeSections()
                 Extensions.shared.tabOpened(restored)
                 Session.scheduleSave()
                 state.activate(restored)
@@ -271,10 +321,6 @@ final class WindowState: NSObject {
         if Self.focusOpenPage(url) != nil { return }
         let tab = Tab()
         add(tab)
-        if Self.newTabAtTop, let index = tabs.lastIndex(where: { $0 === tab }) {
-            tabs.remove(at: index)
-            tabs.insert(tab, at: pinnedCount)
-        }
         activate(tab)
         tab.loadFromNewTab(url, title: title)
     }

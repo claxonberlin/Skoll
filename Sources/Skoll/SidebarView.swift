@@ -11,6 +11,9 @@ struct SidebarView: View {
 
     var body: some View {
         let hasPinned = state.tabs.contains(where: \.isPinned)
+        let skollTabs = state.skollTabs
+        // The ruler brings its own spacing; without it, the first row below keeps clear of the nav row.
+        let firstRowInset: CGFloat = hasPinned ? 0 : 10
         VStack(spacing: 0) {
             NavRow()
                 .padding(.top, Tokens.contentInset)
@@ -26,11 +29,21 @@ struct SidebarView: View {
                     .transition(.opacity)
             }
 
+            // Skoll's own pages: always here, in a fixed order.
+            if !skollTabs.isEmpty {
+                VStack(spacing: Tokens.tabSpacing) {
+                    ForEach(skollTabs) { TabRow(tab: $0) }
+                }
+                .padding(.top, firstRowInset)
+                .padding(.bottom, Tokens.tabSpacing)
+                .transition(.opacity)
+            }
+
             // The New Tab tab is sticky: it stays in view above or below the tabs, which scroll
             // on their own, so its favourites are always there when it opens.
             if newTabAtTop {
                 NewTabEntry()
-                    .padding(.top, hasPinned ? 0 : 10)
+                    .padding(.top, skollTabs.isEmpty ? firstRowInset : 0)
                     .padding(.bottom, Tokens.tabSpacing)
             }
 
@@ -47,7 +60,7 @@ struct SidebarView: View {
                     state.moveTabs(difference.sources, to: difference.destination.position, pinned: false)
                     lift.reset()
                 }
-                .padding(.top, hasPinned || newTabAtTop ? 0 : 10)
+                .padding(.top, newTabAtTop || !skollTabs.isEmpty ? 0 : firstRowInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
             .scrollIndicators(.never)
@@ -375,7 +388,8 @@ private struct TabRow: View {
     /// Something under the title is folded away: the chevron points down and unfolds it all.
     private var isFolded: Bool { (tab.hasRows && tab.rowsFolded) || tab.findFolded }
     /// Pressed or being dragged: shows the platter. The shadow only comes once it moves.
-    private var isLifted: Bool { lift.isLifted(tab.id) }
+    /// Not Skoll's pages: they can't be dragged.
+    private var isLifted: Bool { lift.isLifted(tab.id) && !tab.isSkollPage }
     private var isDragged: Bool { isLifted && lift.isDragging }
     private var suggestions: [History.Suggestion] {
         isEditing ? History.shared.suggestions(for: query) : []
@@ -1537,13 +1551,21 @@ private struct Scrubber: View {
     }
 }
 
-/// The tab's favicon; hovering it turns it into that tab's close button.
+/// The tab's favicon, or the spectrum bars while media plays with its row folded away; hovering it turns
+/// it into that tab's close button.
 private struct Favicon: View {
     let tab: Tab
     /// The New Tab entry as the New Tab button: its icon, which doesn't turn into a close button.
     var showsPlus = false
     let onClose: () -> Void
     @State private var hovering = false
+
+    /// Media playing with its row folded away: its bars stand in for the favicon, until it's paused.
+    private var foldedMedia: MediaState? {
+        guard let media = tab.media, media.isPlaying,
+              !tab.isInCall, tab.rowsFolded else { return nil }
+        return media
+    }
 
     /// The hover target and button reach a little past the 16pt icon without changing the layout.
     private static let hitOutset: CGFloat = 3
@@ -1579,6 +1601,7 @@ private struct Favicon: View {
         .notLifting()
         .padding(-Self.hitOutset)
         .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.25), value: foldedMedia != nil)
     }
 
     @ViewBuilder private var icon: some View {
@@ -1586,6 +1609,10 @@ private struct Favicon: View {
             Image(systemName: "plus")
                 .font(.system(size: Tokens.Icon.mini, weight: .medium))
                 .foregroundStyle(.secondary)
+        } else if let media = foldedMedia {
+            SpectrumBars(isPlaying: !media.isMuted)
+                .frame(width: Tokens.faviconSize, height: Tokens.spectrumHeight)
+                .transition(.opacity)
         } else if let page = tab.internalPage, page != .newTab {
             Image(systemName: page.symbol)
                 .font(.system(size: Tokens.Icon.mini, weight: .medium))
