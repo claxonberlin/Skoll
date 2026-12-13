@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let controller: BrowserWindowController
             if let session {
                 let controllers = session.windows.map { Browser.shared.openWindow(restoring: $0) }
-                controller = controllers[0]
+                controller = controllers[controllers.count - 1]
             } else {
                 controller = Browser.shared.openWindow(urls: urls)
             }
@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        Session.saveNow()
+        Session.saveForQuit()
         // Unfinished downloads can't be resumed after a restart; don't leave partial files behind.
         for controller in Browser.shared.windowControllers {
             for tab in controller.state.tabs {

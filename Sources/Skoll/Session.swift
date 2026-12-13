@@ -8,6 +8,7 @@ import WebKit
 /// so a crash loses at most a second of changes.
 enum Session {
     struct Snapshot: Codable {
+        /// Back to front: opened in this order, the last one ends up in front again.
         var windows: [WindowSnapshot]
     }
 
@@ -34,7 +35,9 @@ enum Session {
         return env["SKOLL_URLS"] == nil && env["SKOLL_SELFTEST"] == nil
     }()
 
+    /// SKOLL_SESSION=<file>: another file than the user's, for testing.
     private static let fileURL: URL = {
+        if let path = ProcessInfo.processInfo.environment["SKOLL_SESSION"] { return URL(fileURLWithPath: path) }
         let dir = URL.applicationSupportDirectory.appending(path: "Skoll", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appending(path: "session.json")
@@ -81,14 +84,35 @@ enum Session {
         }
     }
 
+    /// Set once quitting has saved the session. macOS then closes the windows one by one, which
+    /// would otherwise look like the user closing them and leave only the last one to restore.
+    private static var isSealed = false
+
+    static func saveForQuit() {
+        saveNow()
+        isSealed = true
+    }
+
     /// Saves synchronously: on quit, and when the last window closes (which also quits).
     static func saveNow(windows: [BrowserWindowController] = Browser.shared.windowControllers) {
-        guard isEnabled else { return }
+        guard isEnabled, !isSealed else { return }
         pendingSave?.cancel()
-        let snapshot = Snapshot(windows: windows.map(snapshot(of:)).filter { !$0.tabs.isEmpty })
-        // Keep the last session if nothing restorable is open (e.g. only a blank new tab).
-        guard !snapshot.windows.isEmpty, let data = try? JSONEncoder().encode(snapshot) else { return }
+        let snapshot = Snapshot(windows: backToFront(windows).map(snapshot(of:)))
+        // Keep the last session if nothing restorable is open (only New Tab pages). Next to a window
+        // with tabs, one on just the New Tab page is saved as well.
+        guard snapshot.windows.contains(where: { !$0.tabs.isEmpty }), let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: fileURL, options: .atomic)
+    }
+
+    /// Minimized windows aren't in the app's order: they go at the back.
+    private static func backToFront(_ windows: [BrowserWindowController]) -> [BrowserWindowController] {
+        let order = NSApp.orderedWindows
+        func depth(_ controller: BrowserWindowController) -> Int {
+            order.firstIndex { $0 === controller.window } ?? Int.max
+        }
+        return windows.enumerated()
+            .sorted { (depth($0.element), $1.offset) > (depth($1.element), $0.offset) }
+            .map(\.element)
     }
 
     private static func snapshot(of controller: BrowserWindowController) -> WindowSnapshot {
