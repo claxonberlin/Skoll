@@ -190,12 +190,32 @@ private struct NavRow: View {
     var body: some View {
         let tab = state.activeTab
         HStack(spacing: 2) {
-            Spacer()
+            if state.isPrivate { PrivateBadge() }
+            Spacer(minLength: 0)
             NavButton(symbol: "chevron.left", help: "Back", enabled: tab?.canGoBack == true) { tab?.goBack() }
             NavButton(symbol: "chevron.right", help: "Forward", enabled: tab?.canGoForward == true) { tab?.goForward() }
         }
         .padding(.leading, Tokens.trafficLightReserve)
         .frame(height: Tokens.navRowHeight)
+    }
+}
+
+/// Marks a private window, next to its traffic lights; just the symbol in a narrow sidebar.
+private struct PrivateBadge: View {
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { symbol; Text("Private").font(.system(size: 12, weight: .medium)).fixedSize() }
+            symbol
+        }
+        .foregroundStyle(.secondary)
+        .padding(.leading, 6)
+        .help("Private window: nothing you do here is remembered once it closes")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Private window")
+    }
+
+    private var symbol: some View {
+        Image(systemName: "sunglasses.fill").font(.system(size: Tokens.Icon.small, weight: .medium))
     }
 }
 
@@ -392,7 +412,8 @@ private struct TabRow: View {
     private var isLifted: Bool { lift.isLifted(tab.id) && !tab.isSkollPage }
     private var isDragged: Bool { isLifted && lift.isDragging }
     private var suggestions: [History.Suggestion] {
-        isEditing ? History.shared.suggestions(for: query) : []
+        // Suggestions come from history, which private windows stay out of.
+        isEditing && !state.isPrivate ? History.shared.suggestions(for: query) : []
     }
 
     var body: some View {
@@ -516,7 +537,7 @@ private struct TabRow: View {
     private func queryChanged(_ text: String) {
         query = text
         // Like a browser's top hit: typing the start of a known domain preselects it.
-        if let first = History.shared.suggestions(for: text).first, History.isTopHit(first, for: text) {
+        if !state.isPrivate, let first = History.shared.suggestions(for: text).first, History.isTopHit(first, for: text) {
             selectedSuggestion = 0
         } else {
             selectedSuggestion = nil

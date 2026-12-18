@@ -101,11 +101,16 @@ enum Session {
     static func saveNow(windows: [BrowserWindowController] = Browser.shared.windowControllers) {
         guard isEnabled, !isSealed else { return }
         pendingSave?.cancel()
-        let snapshot = Snapshot(windows: backToFront(windows).map(snapshot(of:)))
+        let snapshot = snapshot(of: windows)
         // Keep the last session if nothing restorable is open (only New Tab pages). Next to a window
         // with tabs, one on just the New Tab page is saved as well.
         guard snapshot.windows.contains(where: { !$0.tabs.isEmpty }), let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: fileURL, options: .atomic)
+    }
+
+    /// What's saved of these windows: nothing of the private ones.
+    static func snapshot(of windows: [BrowserWindowController]) -> Snapshot {
+        Snapshot(windows: backToFront(windows.filter { !$0.state.isPrivate }).map(snapshot(of:)))
     }
 
     /// Minimized windows aren't in the app's order: they go at the back.

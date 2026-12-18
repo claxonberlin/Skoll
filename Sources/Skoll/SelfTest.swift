@@ -80,6 +80,7 @@ enum SelfTest {
         report["checks"] = checks
         if env["SKOLL_PAGES_SELFTEST"] != nil { report["pages"] = await checkPages(in: controller) }
         if env["SKOLL_CONTAINERS_SELFTEST"] != nil { report["containers"] = await checkContainers(in: controller) }
+        if env["SKOLL_PRIVATE_SELFTEST"] != nil { report["private"] = await checkPrivate(in: controller) }
         if env["SKOLL_APPEARANCE_SELFTEST"] != nil { report["appearance"] = await checkAppearance(in: controller) }
         if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
@@ -182,6 +183,106 @@ enum SelfTest {
         let leaked = await Browser.shared.dataStore.httpCookieStore.allCookies().filter { $0.domain == "127.0.0.1" && $0.value == "boxed" }.count
         return ["steps": steps, "boxedCookiesInDefaultStore": leaked]
     }
+
+    /// Private windows keep apart from the regular one and from each other, and leave nothing behind.
+    /// Needs the test server (TestPages/server.py). Every entry should be true.
+    private static func checkPrivate(in regular: BrowserWindowController) async -> [String: Any] {
+        let page = URL(string: "http://localhost:8765/basics.html")!
+        var result: [String: Any] = [:]
+        func js(_ tab: Tab, _ script: String) async -> String {
+            do { return try await tab.webView?.callAsyncJavaScript(script, contentWorld: .page).map { "\($0)" } ?? "nil" } catch { return "threw: \(error)" }
+        }
+        let read = "return document.cookie + '|' + (localStorage.getItem('skollPrivateTest') || '')"
+        func write(_ value: String) -> String {
+            "document.cookie = 'skollPrivateTest=\(value); max-age=600'; localStorage.setItem('skollPrivateTest', '\(value)'); return 'ok'"
+        }
+        let tab = regular.state.newTab(url: page)
+        await waitForLoad(tab)
+        _ = await js(tab, write("regular"))
+        try? await Task.sleep(for: .seconds(2))
+
+        // Blockers may leave localhost alone, so ads are tried on a real site.
+        let site = URL(string: "https://example.com/")!
+        let regularSite = regular.state.newTab(url: site)
+        await waitForLoad(regularSite)
+        try? await Task.sleep(for: .seconds(2))
+        func visits() -> [String: Int] { History.shared.sites.mapValues(\.visits) }
+        let visitsBefore = visits()
+        let defaults = (UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]) as NSDictionary
+        let first = Browser.shared.openWindow(isPrivate: true), second = Browser.shared.openWindow(isPrivate: true)
+        let a = first.state.newTab(url: page), b = second.state.newTab(url: page)
+        await waitForLoad(a)
+        await waitForLoad(b)
+        let fresh = await js(a, read)
+        result["starts empty"] = !fresh.contains("skollPrivateTest") && !fresh.contains("regular")
+        _ = await js(a, write("private"))
+        let own = await js(a, read), other = await js(b, read), main = await js(tab, read)
+        result["keeps its own data"] = own.contains("skollPrivateTest=private") && own.hasSuffix("|private")
+        result["second private window doesn't see it"] = !other.contains("private") && !other.contains("regular")
+        result["regular window doesn't see it"] = main.contains("skollPrivateTest=regular") && main.hasSuffix("|regular")
+        // Popups inherit it, and so does going on to another container.
+        let before = Set(first.state.tabs.map(\.id))
+        _ = try? await a.webView?.evaluateJavaScript("window.open('/find.html'); 0")
+        try? await Task.sleep(for: .seconds(3))
+        let popup = first.state.tabs.first { !before.contains($0.id) }
+        result["popup stays private"] = popup?.webView?.configuration.websiteDataStore === a.webView?.configuration.websiteDataStore
+        let container = first.state.privateSession?.store(for: Containers.googlePresets[0].id)
+        result["containers in memory"] = container?.isPersistent == false && container !== a.webView?.configuration.websiteDataStore
+        result["store in memory"] = a.webView?.configuration.websiteDataStore.isPersistent == false
+            && first.newTabView.configuration.websiteDataStore.isPersistent == false
+
+        let refused = (try? await first.newTabView.callAsyncJavaScript("""
+            try { await window.webkit.messageHandlers.skoll.postMessage(JSON.stringify({cmd: 'history.get'})); return 'ANSWERED'; } catch (e) { return 'refused'; }
+        """, contentWorld: .page)) as? String
+        result["New Tab page can't read history"] = refused == "refused"
+        let heading = (try? await first.newTabView.evaluateJavaScript("document.querySelector('h1')?.textContent")) as? String
+        result["New Tab page says private"] = heading == "Private window"
+        result["notifications refused"] = await js(a, "return await Notification.requestPermission()") == "denied"
+        result["extensions with access"] = Extensions.shared.contexts.filter(\.value.hasAccessToPrivateData).keys.sorted()
+        let privateSite = first.state.newTab(url: site)
+        await waitForLoad(privateSite)
+        result["ad request (regular / private)"] = [await js(regularSite, adProbe), await js(privateSite, adProbe)]
+        await snapshot(first.newTabView, "private-newtab")
+
+        let windows = Session.snapshot(of: Browser.shared.windowControllers).windows.count
+        result["not in the session"] = windows == Browser.shared.windowControllers.count { !$0.state.isPrivate }
+        result["no history"] = visits() == visitsBefore
+        let now = (UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]) as NSDictionary
+        let changed = Set(now.allKeys.compactMap { $0 as? String }).filter { !((now[$0] as AnyObject).isEqual(defaults[$0])) }
+        result["settings changed"] = changed.sorted()
+
+        // A website can't reach Skoll's pages; the menu opens them in the regular window.
+        let count = Browser.shared.windowControllers.count
+        _ = try? await a.webView?.evaluateJavaScript("location.href = 'skoll://safety/'; 0")
+        try? await Task.sleep(for: .seconds(1))
+        result["website can't open Skoll's pages"] = a.webView?.url == page && Browser.shared.windowControllers.count == count
+            && !Browser.shared.windowControllers.contains { $0.state.tabs.contains { $0.internalPage == .safety } }
+        first.state.show(.bookmarks)
+        result["Skoll's pages open in the regular window"] = regular.state.activeTab?.internalPage == .bookmarks
+            && !first.state.tabs.contains { $0.isSkollPage }
+
+        weak let session = first.state.privateSession
+        let store = a.webView!.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        result["had data while open"] = await !store.dataRecords(ofTypes: types).isEmpty
+        first.close()
+        try? await Task.sleep(for: .seconds(2))
+        result["nothing left after closing"] = await store.dataRecords(ofTypes: types).isEmpty && (session?.allStores.isEmpty ?? true)
+        result["other windows stay"] = Browser.shared.windowControllers.contains { $0 === second } && Browser.shared.windowControllers.contains { $0 === regular }
+        let cookies = await Browser.shared.dataStore.httpCookieStore.allCookies().filter { $0.name == "skollPrivateTest" }
+        result["regular cookies untouched"] = cookies.map(\.value) == ["regular"]
+        _ = await js(tab, "document.cookie = 'skollPrivateTest=; max-age=0'; localStorage.removeItem('skollPrivateTest'); return 0")
+        if ProcessInfo.processInfo.environment["SKOLL_PRIVATE_SELFTEST"] != "keep" { second.close() } else { second.state.showNewTab() }
+        return result
+    }
+
+    /// Which trackers a page can reach. Not scripts a blocker may answer with a harmless stand-in.
+    private static let adProbe = """
+        const urls = ['https://www.google-analytics.com/g/collect', 'https://static.hotjar.com/c/hotjar-1.js', 'https://connect.facebook.net/en_US/fbevents.js',
+                      'https://securepubads.g.doubleclick.net/gampad/ads'];
+        const results = await Promise.all(urls.map((url) => fetch(url + '?skoll=' + Date.now(), { mode: 'no-cors' }).then(() => 'reached', () => 'blocked')));
+        return results.join(' ');
+        """
 
     /// Light ↔ dark changes the background of every window: two showing a website, the last one in
     /// front, and one on the New Tab page. For this run only; the picked mode isn't saved.

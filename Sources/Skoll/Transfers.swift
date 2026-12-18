@@ -28,9 +28,13 @@ final class DownloadItem: NSObject, Identifiable {
     init(_ download: WKDownload, tab: Tab) {
         self.name = download.originalRequest?.url?.lastPathComponent ?? "Download"
         self.tab = tab
+        isPrivate = tab.isPrivate
         super.init()
         attach(download)
     }
+
+    /// Downloaded in a private window.
+    @ObservationIgnored private let isPrivate: Bool
 
     /// Open the file in its default app once it's downloaded (PDFs).
     @ObservationIgnored var opensWhenDone = false
@@ -133,6 +137,8 @@ extension DownloadItem: WKDownloadDelegate {
         if total > 0 { received = total }
         state = .finished
         bytesPerSecond = 0
+        // The file stays, but not the note of where it came from that Finder and Spotlight show.
+        if isPrivate, let destination { removexattr(destination.path, "com.apple.metadata:kMDItemWhereFroms", 0) }
         observation = nil
         if opensWhenDone, let destination { NSWorkspace.shared.open(destination) }
     }

@@ -416,6 +416,7 @@ async function mock(cmd, a) {
     case "containers.outside": return ["google.com"];
     case "containers.isolateGoogle": s.containers.google = a.value; return true;
     case "containers.save": return a.name ? { id: a.id ?? "9" } : { error: "Give the container a name" };
+    case "window.isPrivate": return false;
     case "background.get": return { kind: "solid", color: a.dark ? [0.09, 0.09, 0.1] : [0.96, 0.96, 0.95] };
     case "open": a.newTab ? window.open(a.url) : (location.href = a.url); return true;
     default: console.warn("mock: unknown", cmd); return null;

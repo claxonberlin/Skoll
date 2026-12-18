@@ -53,7 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !pendingURLs.isEmpty else { return }
         let urls = pendingURLs
         pendingURLs = []
-        guard let controller = Browser.shared.keyWindowController else { Browser.shared.openWindow(urls: urls); return }
+        // Never in a private window: the link comes from outside it.
+        guard let controller = Browser.shared.regularWindowController else { Browser.shared.openWindow(urls: urls); return }
         for (index, url) in urls.enumerated() {
             controller.state.newTab(url: url, activate: index == urls.count - 1)
         }
@@ -100,9 +101,10 @@ final class Browser {
         return "Version/\(version) Safari/605.1.15"
     }()
 
-    func makeConfiguration(container: UUID? = nil) -> WKWebViewConfiguration {
+    /// `session`: the private window's, for a web view in one.
+    func makeConfiguration(container: UUID? = nil, in session: PrivateSession? = nil) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = Containers.store(for: container)
+        config.websiteDataStore = session?.store(for: container) ?? Containers.store(for: container)
         config.webExtensionController = Extensions.shared.controller
         config.mediaTypesRequiringUserActionForPlayback = Privacy.mediaRequiringUserAction
         InternalPages.shared.install(in: config)
@@ -111,7 +113,7 @@ final class Browser {
         if !skip.contains("media") { MediaBridge.install(in: config.userContentController) }
         if !skip.contains("call") { CallBridge.install(in: config.userContentController) }
         if !skip.contains("transfer") { TransferBridge.install(in: config.userContentController) }
-        if !skip.contains("notification") { NotificationBridge.install(in: config.userContentController) }
+        if !skip.contains("notification") { NotificationBridge.install(in: config.userContentController, isPrivate: session != nil) }
         config.upgradeKnownHostsToHTTPS = true
         config.applicationNameForUserAgent = userAgentSuffix
         config.preferences.isElementFullscreenEnabled = true
@@ -133,8 +135,8 @@ final class Browser {
     }
 
     @discardableResult
-    func openWindow(urls: [URL] = []) -> BrowserWindowController {
-        let controller = BrowserWindowController()
+    func openWindow(urls: [URL] = [], isPrivate: Bool = false) -> BrowserWindowController {
+        let controller = BrowserWindowController(isPrivate: isPrivate)
         windowControllers.append(controller)
         Extensions.shared.windowOpened(controller.state)
         if urls.isEmpty {
@@ -170,5 +172,13 @@ final class Browser {
         // Main but not key: an extension's small window floats over it and has the keyboard.
         windowControllers.first { $0.window?.isKeyWindow == true }
             ?? windowControllers.first { $0.window?.isMainWindow == true } ?? windowControllers.first
+    }
+
+    /// The frontmost window that isn't private, if there is one: for links from other apps, Skoll's
+    /// own pages and anything else that has no place in a private window.
+    var regularWindowController: BrowserWindowController? {
+        if let key = keyWindowController, !key.state.isPrivate { return key }
+        let regular = windowControllers.filter { !$0.state.isPrivate }
+        return NSApp.orderedWindows.lazy.compactMap { window in regular.first { $0.window === window } }.first ?? regular.first
     }
 }

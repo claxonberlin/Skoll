@@ -34,11 +34,12 @@ enum TabMenu {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(tab.url?.absoluteString ?? "", forType: .string)
             })
-            // Safety ▸ Websites, searched for this site, every match unfolded.
-            entries.append(.action("Manage Permissions…", symbol: "hand.raised") {
+            // Safety ▸ Websites, searched for this site, every match unfolded. Not from a private window:
+            // the site isn't listed there, and its name would end up in a regular tab's address.
+            if !tab.isPrivate { entries.append(.action("Manage Permissions…", symbol: "hand.raised") {
                 if let state { state.show(.safety, fragment: "data=\(address.domain)") }
                 else { Browser.shared.openWindow(); Browser.shared.keyWindowController?.state.show(.safety, fragment: "data=\(address.domain)") }
-            })
+            }) }
             if Containers.container(tab.container) != nil {
                 entries.append(.action("Manage Containers…", symbol: "shippingbox") { state?.show(.safety, fragment: "containers") })
             }
@@ -61,7 +62,7 @@ enum TabMenu {
         if tab.showsNotificationRow {
             entries.append(.action("Dismiss Notifications", symbol: "bell.badge") { tab.dismissNotifications() })
         }
-        if let origin = tab.notificationOrigin, let host = tab.url?.host() {
+        if !tab.isPrivate, let origin = tab.notificationOrigin, let host = tab.url?.host() {
             if NotificationBridge.permission(for: origin) == .granted {
                 entries.append(.action("Turn Off Notifications from \(host)", symbol: "bell.slash") { NotificationBridge.setPermission(.denied, for: origin) })
             } else {

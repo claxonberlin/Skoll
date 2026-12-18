@@ -68,7 +68,19 @@ function setHTML(el, html) {
   el.innerHTML = html;
 }
 
+/** A private window's New Tab page: what private means, and nothing from the rest of Skoll. */
+function renderPrivate() {
+  setHTML($("#widgets"), `
+    <div class="private">
+      <span class="glyph">${sym("sunglasses.fill", 20)}</span>
+      <h1>Private window</h1>
+      <p>History, cookies and website data stay in this window and are gone when you close it. Nothing is shared with your other windows.</p>
+      <p>Files you download and bookmarks you add are kept. Websites and your network can still see your visits.</p>
+    </div>`);
+}
+
 async function refresh() {
+  if (await call("window.isPrivate")) return renderPrivate();
   await loadSites();
   const [bookmarks, history, blockerProviders, passwordProviders] = await Promise.all([
     call("bookmarks.get"),

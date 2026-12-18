@@ -31,8 +31,10 @@ enum NotificationBridge {
     /// First line of the page script, to find it among a controller's scripts when permissions change.
     private static let marker = "// skoll-notifications\n"
 
-    static func install(in controller: WKUserContentController) {
-        controller.addUserScript(userScript())
+    /// Private windows get no notifications: macOS would keep them in Notification Center. Their pages
+    /// see a site that was never asked, and asking is turned down; saved choices aren't passed on.
+    static func install(in controller: WKUserContentController, isPrivate: Bool = false) {
+        controller.addUserScript(userScript(permissions: isPrivate ? [:] : permissions))
         controller.addScriptMessageHandler(router, contentWorld: .page, name: handlerName)
     }
 
@@ -59,7 +61,7 @@ enum NotificationBridge {
         all[origin] = permission == .default ? nil : permission.rawValue
         permissions = all
         refreshScripts()
-        for tab in allTabs where tab.url.flatMap(Self.origin(of:)).map({ SitePermissions.candidates($0).contains(origin) }) == true {
+        for tab in allTabs where !tab.isPrivate && tab.url.flatMap(Self.origin(of:)).map({ SitePermissions.candidates($0).contains(origin) }) == true {
             tab.webView?.evaluateJavaScript(
                 "document.dispatchEvent(new Event('skoll-notify-permission-\(permission.rawValue)'))",
                 in: nil, in: .page) { _ in }
@@ -70,6 +72,7 @@ enum NotificationBridge {
     private static var pendingRequests: [String: Task<Permission, Never>] = [:]
 
     fileprivate static func requestPermission(for origin: String, host: String, in tab: Tab) async -> Permission {
+        if tab.isPrivate { return .denied }
         let current = permission(for: origin)
         guard current == .default else { return current }
         // Settings ▸ Websites ▸ Notifications: "Deny" for sites without a choice of their own.
@@ -134,7 +137,7 @@ enum NotificationBridge {
 
     // MARK: Page script
 
-    private static func userScript() -> WKUserScript {
+    private static func userScript(permissions: [String: String]) -> WKUserScript {
         let data = (try? JSONSerialization.data(withJSONObject: permissions)) ?? Data("{}".utf8)
         let json = String(decoding: data, as: UTF8.self)
         return WKUserScript(source: marker + pageScript.replacingOccurrences(of: "__SKOLL_PERMISSIONS__", with: json),
@@ -145,9 +148,9 @@ enum NotificationBridge {
     /// carries the saved choices. When they change, every web view gets the new script for its next
     /// page (WKUserContentController can only remove all scripts, so the others are put back).
     private static func refreshScripts() {
-        let script = userScript()
+        let script = userScript(permissions: permissions)
         var seen = Set<ObjectIdentifier>()
-        for tab in allTabs {
+        for tab in allTabs where !tab.isPrivate {
             guard let controller = tab.webView?.configuration.userContentController,
                   seen.insert(ObjectIdentifier(controller)).inserted else { continue }
             let others = controller.userScripts.filter { !$0.source.hasPrefix(marker) }
@@ -394,7 +397,7 @@ private final class NotificationMessageRouter: NSObject, WKScriptMessageHandlerW
             let answer = await NotificationBridge.requestPermission(for: origin, host: security.host, in: tab)
             return (answer.rawValue, nil)
         case "show":
-            guard NotificationBridge.permission(for: origin) == .granted,
+            guard !tab.isPrivate, NotificationBridge.permission(for: origin) == .granted,
                   let document, let id = body["id"] as? Int else { break }
             tab.received(WebNotification(document: document, pageID: id,
                                          title: Self.clean(body["title"]), body: Self.clean(body["body"]),

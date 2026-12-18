@@ -39,7 +39,7 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func post(_ notification: WebNotification, from tab: Tab) {
-        guard !isMuted(tab.notificationOrigin) else { return }
+        guard !tab.isPrivate, !isMuted(tab.notificationOrigin) else { return }
         let content = UNMutableNotificationContent()
         content.title = notification.title
         content.body = notification.body
@@ -118,7 +118,7 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
             }
             return
         }
-        guard let url, let controller = Browser.shared.keyWindowController else { return }
+        guard let url, let controller = Browser.shared.regularWindowController else { return }
         controller.state.newTab(url: url)
         controller.window?.makeKeyAndOrderFront(nil)
     }

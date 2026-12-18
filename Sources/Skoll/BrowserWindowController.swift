@@ -4,7 +4,7 @@ import WebKit
 
 /// Spike toggle: which material sits behind the whole window.
 final class BrowserWindowController: NSWindowController, NSWindowDelegate {
-    let state = WindowState()
+    let state: WindowState
     private let rootView = RootView()
     var panelDrawsFill: Bool { rootView.content.drawsFill }
     private var trafficLightGap: CGFloat?
@@ -14,7 +14,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The New Tab page (skoll://newtab), shown for whichever blank tab is active. One per window,
     /// made when first needed and kept, so it's there at once for every new tab.
     private(set) lazy var newTabView: WKWebView = {
-        let view = NewTabWebView(frame: .zero, configuration: Browser.shared.makeConfiguration())
+        let view = NewTabWebView(frame: .zero, configuration: Browser.shared.makeConfiguration(in: state.privateSession))
         view.navigationDelegate = newTabRouter
         view.uiDelegate = newTabRouter
         view.isInspectable = true
@@ -25,7 +25,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         return view
     }()
 
-    init() {
+    init(isPrivate: Bool = false) {
+        state = WindowState(isPrivate: isPrivate)
+        rootView.isPrivate = isPrivate
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -36,8 +38,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 640, height: 420)
-        window.setFrameAutosaveName("SkollMainWindow")
-        if window.frame.origin == .zero { window.center() }
+        if isPrivate {
+            // macOS would otherwise keep its title and a picture of it to reopen it with.
+            window.isRestorable = false
+            window.center()
+        } else {
+            window.setFrameAutosaveName("SkollMainWindow")
+            if window.frame.origin == .zero { window.center() }
+        }
         window.contentView = rootView
         window.tabbingMode = .disallowed
 
@@ -68,7 +76,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Draws the background for the app's appearance now, without the New Tab page.
     private func drawBackdrop() {
-        let background = Backgrounds.shared.current(dark: Appearance.isDark)
+        let dark = Appearance.isDark
+        let background = state.isPrivate ? PrivateSession.background(dark: dark) : Backgrounds.shared.current(dark: dark)
         if let rgb = background["color"] as? [Double] {
             showBackdrop(nil, color: NSColor(srgbRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1))
         } else if let url = background["url"] as? String,
@@ -156,7 +165,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeTitle() }
         }
-        let name = title.isEmpty ? "New Tab" : Self.shortened(title)
+        let name = (title.isEmpty ? "New Tab" : Self.shortened(title)) + (state.isPrivate ? " (Private)" : "")
         guard let window, window.title != name else { return }
         window.title = name
         // Setting it resets the title bar: straight back, so the traffic lights never jump.
@@ -262,11 +271,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowWillEnterFullScreen(_ notification: Notification) { rootView.isFullScreen = true }
     func windowWillClose(_ notification: Notification) {
         // Closing the last window quits Skoll: save it as the session to restore. Closing one of
-        // several windows drops it from the session.
-        let others = Browser.shared.windowControllers.filter { $0 !== self }
-        Session.saveNow(windows: others.isEmpty ? [self] : others)
+        // several windows drops it from the session. Private windows have no part in it.
+        if !state.isPrivate {
+            let others = Browser.shared.windowControllers.filter { $0 !== self && !$0.state.isPrivate }
+            Session.saveNow(windows: others.isEmpty ? [self] : others)
+        }
         for tab in state.tabs { tab.tearDown() }
         Browser.shared.windowDidClose(self)
+        if let session = state.privateSession {
+            window?.undoManager?.removeAllActions()
+            state.tabs = []
+            session.end()
+        }
     }
 }
 
@@ -343,6 +359,9 @@ final class RootView: NSView {
     /// The gradient or colour under the whole window (Settings ▸ Appearance), over the window's material.
     let windowBackdrop = BackdropView()
     private var background: NSVisualEffectView?
+    /// A private window has a plain colour of its own instead of the background from Settings.
+    var isPrivate = false
+    private var provider: Backgrounds.Provider { isPrivate ? .solid : Backgrounds.shared.provider }
     /// System style: macOS's own effect (as under the App Store's sidebar) runs a live, mirrored
     /// and blurred copy of the page's edge on under the sidebar. It holds the content panel
     /// in that style only: it clips the panel's shadow, which the others show.
@@ -351,7 +370,7 @@ final class RootView: NSView {
     private let bleedVeil = BleedVeil()
     /// Not under a see-through page (New Tab, Bookmarks…): that has nothing to bleed, and shares the
     /// window's material with the sidebar.
-    private var bleeds: Bool { Backgrounds.shared.provider == .system && !content.isSeeThrough }
+    private var bleeds: Bool { provider == .system && !content.isSeeThrough }
     private var sidebar: NSView?
 
     /// Shared by all windows and kept across launches (Appearance ▸ Sidebar).
@@ -400,7 +419,7 @@ final class RootView: NSView {
         // Stay translucent when Skoll isn't frontmost (Zen does the same); inactive windows
         // otherwise fall back to flat gray.
         effect.state = .active
-        effect.material = Backgrounds.shared.provider.material
+        effect.material = provider.material
         window?.isOpaque = true
         window?.backgroundColor = .windowBackgroundColor
         addSubview(effect, positioned: .below, relativeTo: windowBackdrop)
@@ -410,7 +429,7 @@ final class RootView: NSView {
 
     /// Puts the content panel in the effect view for System, or straight in the window for the others.
     private func placeContent() {
-        let isSystem = Backgrounds.shared.provider == .system
+        let isSystem = provider == .system
         guard isSystem != (bleed.contentView === content) else { return }
         if isSystem {
             content.removeFromSuperview()
@@ -424,7 +443,7 @@ final class RootView: NSView {
 
     /// System or Translucent picked in Settings.
     func updateMaterial() {
-        background?.material = Backgrounds.shared.provider.material
+        background?.material = provider.material
         needsLayout = true
     }
 

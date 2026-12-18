@@ -129,7 +129,7 @@ final class ExtensionWindowTab: NSObject, WKWebExtensionTab, WKUIDelegate {
     /// Links out of the extension (help pages and the like) open as browser tabs.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url { Browser.shared.keyWindowController?.state.newTab(url: url) }
+        if let url = navigationAction.request.url { Browser.shared.regularWindowController?.state.newTab(url: url) }
         return nil
     }
 }

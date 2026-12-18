@@ -115,10 +115,14 @@ enum SitePermissions {
     /// Decides a request for one or more kinds at once (a call wants camera and microphone):
     /// any denied kind denies it, all allowed grants it, otherwise one sheet asks, and the answer is
     /// kept for each kind asked about.
-    static func request(_ kinds: [Kind], for origin: WKSecurityOrigin, in webView: WKWebView,
+    /// In a private window (`session`), saved choices don't count and the answer lasts as long as the window.
+    static func request(_ kinds: [Kind], for origin: WKSecurityOrigin, in webView: WKWebView, session: PrivateSession? = nil,
                         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
         let key = self.origin(origin)
-        let decisions = kinds.map { decision(for: key, $0) }
+        let decisions = kinds.map { kind in
+            guard let session else { return decision(for: key, kind) }
+            return lookup(session.permissions[kind] ?? [:], key) ?? defaultDecision(kind)
+        }
         if decisions.contains(.deny) { decisionHandler(.deny); return }
         if decisions.allSatisfy({ $0 == .allow }) { decisionHandler(.grant); return }
         guard let window = webView.window else { decisionHandler(.deny); return }
@@ -127,12 +131,15 @@ enum SitePermissions {
         let what = asked.map(\.phrase).joined(separator: " and ").replacingOccurrences(of: "your camera and your", with: "your camera and")
         let alert = NSAlert()
         alert.messageText = "Allow “\(origin.host)” to use \(what)?"
-        alert.informativeText = "You can change this in Settings ▸ Websites."
+        alert.informativeText = session == nil ? "You can change this in Settings ▸ Websites." : "Your choice is forgotten when you close this private window."
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Don’t Allow")
         alert.beginSheetModal(for: window) { response in
             let allowed = response == .alertFirstButtonReturn
-            for kind in asked { set(allowed ? .allow : .deny, for: key, kind) }
+            for kind in asked {
+                let choice: Decision = allowed ? .allow : .deny
+                if let session { session.permissions[kind, default: [:]][key] = choice } else { set(choice, for: key, kind) }
+            }
             decisionHandler(allowed ? .grant : .deny)
         }
     }

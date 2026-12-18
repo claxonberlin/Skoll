@@ -69,7 +69,13 @@ final class Tab: NSObject, Identifiable {
     /// Pinned tabs stay at the top of the sidebar, above the ruler, and don't scroll.
     var isPinned = false
 
-    @ObservationIgnored weak var windowState: WindowState?
+    @ObservationIgnored weak var windowState: WindowState? {
+        didSet { if let windowState { privateSession = windowState.privateSession } }
+    }
+    /// The private window's session, for a tab in one. Kept by the tab itself, so nothing it still
+    /// does as its window goes away can end up in the regular data store.
+    @ObservationIgnored private(set) var privateSession: PrivateSession?
+    var isPrivate: Bool { privateSession != nil }
     /// The tab whose link (target=_blank, Cmd-click) opened this one.
     @ObservationIgnored weak var opener: Tab?
     @ObservationIgnored private(set) var webView: WKWebView?
@@ -118,7 +124,7 @@ final class Tab: NSObject, Identifiable {
                 ? Containers.match(url)?.id ?? Containers.container(container)?.id
                 : Containers.destination(for: url, current: container ?? opener?.container, explicit: true)
         }
-        let config = pendingConfiguration ?? Browser.shared.makeConfiguration(container: container)
+        let config = pendingConfiguration ?? Browser.shared.makeConfiguration(container: container, in: privateSession)
         pendingConfiguration = nil
 
         let view = TabWebView(frame: .zero, configuration: config)
@@ -148,7 +154,7 @@ final class Tab: NSObject, Identifiable {
     func load(_ url: URL) {
         if isNewTabEntry { windowState?.openFromNewTab(url); return }
         // Typed or picked: one of Skoll's pages that's open elsewhere is switched to, not opened twice.
-        if let existing = WindowState.focusOpenPage(url, except: self) {
+        if let existing = windowState?.openElsewhere(url, except: self) {
             windowState?.closeIfBlank(self, switchingTo: existing)
             return
         }
@@ -206,7 +212,7 @@ final class Tab: NSObject, Identifiable {
         favicon = url.host().flatMap { IconStore.shared.cachedImage(for: $0) }
         needsInitialLoad = false
         restoredHistory = nil
-        pendingConfiguration = Browser.shared.makeConfiguration(container: destination)
+        pendingConfiguration = Browser.shared.makeConfiguration(container: destination, in: privateSession)
         let view = makeWebViewIfNeeded()
         if startsAtNewTab || !trail.back.isEmpty {
             loadAfterNewTab = url
@@ -410,7 +416,7 @@ final class Tab: NSObject, Identifiable {
         webView.evaluateJavaScript("window.__skollCall ? window.__skollCall.inputSince(\(leftMs)) : true",
                                    in: nil, in: CallBridge.world) { [weak self] result in
             guard case .success(let value) = result, value as? Bool == false else { return }
-            Self.rejoiningHosts.insert(host)
+            if self?.isPrivate == false { Self.rejoiningHosts.insert(host) }
             self?.canLeave = false
         }
     }
@@ -800,7 +806,7 @@ final class Tab: NSObject, Identifiable {
               let image = NSImage(data: data)
         else { return }
         favicon = image
-        History.shared.setIcon(image, for: webView.url)
+        if !isPrivate { History.shared.setIcon(image, for: webView.url) }
     }
 }
 
@@ -853,7 +859,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
             return
         }
         skipsCrossing = false
-        History.shared.recordVisit(webView.url)
+        if !isPrivate { History.shared.recordVisit(webView.url) }
         // The find row stays open across pages: search the new one too.
         if isFinding, !findQuery.isEmpty { find(findQuery, mode: .restart) }
         Task { await fetchFavicon(); Session.scheduleSave() }
@@ -890,11 +896,11 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
 
     /// The https address to load instead of `url`, when "Only connect over HTTPS" is on. Hosts on
     /// this Mac or the local network (localhost, *.local, *.test, private addresses) are left alone.
-    static func httpsUpgrade(for url: URL) -> URL? {
+    static func httpsUpgrade(for url: URL, in session: PrivateSession? = nil) -> URL? {
         guard UserDefaults.standard.bool(forKey: "settings.httpsOnly"),
               url.scheme?.lowercased() == "http",
               let host = url.host()?.lowercased(), !host.isEmpty,
-              !insecureHostsAllowed.contains(host), !isLocal(host),
+              !(session?.insecureHostsAllowed ?? insecureHostsAllowed).contains(host), !isLocal(host),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return nil }
         components.scheme = "https"
@@ -921,9 +927,9 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         alert.informativeText = "Anyone on your network could see or change what you send and receive on this site. Only continue if you don’t enter passwords or personal details."
         alert.addButton(withTitle: "Go Back")
         alert.addButton(withTitle: "Continue Over HTTP")
-        alert.beginSheetModal(for: window) { response in
+        alert.beginSheetModal(for: window) { [privateSession] response in
             guard response == .alertSecondButtonReturn else { return }
-            Self.insecureHostsAllowed.insert(host)
+            if let privateSession { privateSession.insecureHostsAllowed.insert(host) } else { Self.insecureHostsAllowed.insert(host) }
             webView.load(URLRequest(url: url))
         }
     }
@@ -953,7 +959,8 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         }
         if let url = action.request.url, url.scheme?.lowercased() == InternalPage.scheme,
            action.targetFrame?.isMainFrame == true, action.navigationType != .backForward, action.navigationType != .reload,
-           WindowState.focusOpenPage(url, except: self) != nil {
+           // A website in a private window can't bring up another window this way: refused below.
+           !isPrivate, WindowState.focusOpenPage(url, except: self) != nil {
             // A link to one of Skoll's pages that's open in another tab: go there instead.
             allowsInternalNavigation = false
             decisionHandler(.cancel)
@@ -968,7 +975,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         }
         // Only connect over HTTPS: a page asked for over http is asked for over https instead.
         if action.targetFrame?.isMainFrame == true, let url = action.request.url,
-           let secure = Self.httpsUpgrade(for: url) {
+           let secure = Self.httpsUpgrade(for: url, in: privateSession) {
             decisionHandler(.cancel)
             // The https page sent us straight back to http: the site has no working https.
             if let tried = upgradedFrom, tried.host()?.lowercased() == url.host()?.lowercased() {
@@ -1079,7 +1086,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         case .microphone: [.microphone]
         default: [.camera, .microphone]
         }
-        SitePermissions.request(kinds, for: origin, in: webView, decisionHandler: decisionHandler)
+        SitePermissions.request(kinds, for: origin, in: webView, session: privateSession, decisionHandler: decisionHandler)
     }
 
     /// Location (navigator.geolocation): the same, per site. macOS then asks once whether Skoll
@@ -1090,7 +1097,7 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
     ) {
-        SitePermissions.request([.location], for: origin, in: webView, decisionHandler: decisionHandler)
+        SitePermissions.request([.location], for: origin, in: webView, session: privateSession, decisionHandler: decisionHandler)
     }
 
     func webView(

@@ -228,6 +228,9 @@ private final class PageBridge: NSObject, WKScriptMessageHandlerWithReply {
               let command = body["cmd"] as? String
         else { return (nil, "Not allowed") }
         let args = body["args"] as? [String: Any] ?? [:]
+        // A private window only ever shows the New Tab page, which needs no more than this there.
+        if PageCommands.context(of: message.webView)?.0.isPrivate == true,
+           !["window.isPrivate", "background.get", "background.show", "open"].contains(command) { return (nil, "Not allowed") }
         do {
             if command.hasPrefix("privacy.") { return (try await Privacy.run(command, args: args), nil) }
             if command.hasPrefix("containers.") { return (try await Containers.run(command, args: args), nil) }
@@ -312,7 +315,10 @@ enum PageCommands {
             providers.setActive(try string("id"), command == "providers.activate")
             return "true"
 
+        case "window.isPrivate":
+            return context(of: webView)?.0.isPrivate == true ? "true" : "false"
         case "background.get":
+            if context(of: webView)?.0.isPrivate == true { return json(PrivateSession.background(dark: Appearance.isDark)) }
             // By the app, not `args.dark`: a hidden page can still think it's in the previous appearance.
             return json(Backgrounds.shared.current(dark: Appearance.isDark))
         case "background.show":

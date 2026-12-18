@@ -24,7 +24,12 @@ final class WindowState: NSObject {
         return tab
     }()
 
-    override init() {
+    /// What a private window remembers; nil in the others (see `PrivateSession`).
+    @ObservationIgnored let privateSession: PrivateSession?
+    var isPrivate: Bool { privateSession != nil }
+
+    init(isPrivate: Bool = false) {
+        privateSession = isPrivate ? PrivateSession() : nil
         super.init()
         newTabEntry.windowState = self
     }
@@ -82,7 +87,7 @@ final class WindowState: NSObject {
             if activate { showNewTab(editing: editing) }
             return newTabEntry
         }
-        if let url, let existing = Self.focusOpenPage(url) { return existing }
+        if let url, let existing = openElsewhere(url) { return existing }
         let tab = Tab(url: url, configuration: configuration)
         let previous = activeTabID
         add(tab, from: opener)
@@ -245,7 +250,7 @@ final class WindowState: NSObject {
     /// From a blank tab, Back returns to the New Tab page.
     func open(_ url: URL, in tab: Tab) {
         if tab.isNewTabEntry { openFromNewTab(url); return }
-        if let existing = Self.focusOpenPage(url, except: tab) {
+        if let existing = openElsewhere(url, except: tab) {
             closeIfBlank(tab, switchingTo: existing)
             return
         }
@@ -258,7 +263,7 @@ final class WindowState: NSObject {
     /// Shows one of Skoll's pages: the tab that already has it, the New Tab page in front, or a new tab.
     func show(_ page: InternalPage, fragment: String? = nil) {
         let url = page.url(fragment: fragment)
-        if Self.focusOpenPage(url) != nil {
+        if openElsewhere(url) != nil {
             return
         } else if let tab = activeTab, tab.showsNewTabPage {
             open(url, in: tab)
@@ -286,6 +291,17 @@ final class WindowState: NSObject {
             return tab
         }
         return nil
+    }
+
+    /// The tab in which an address opens instead of here: the one that already shows that page of
+    /// Skoll's (see `focusOpenPage`). From a private window, always one in a regular window: these
+    /// pages show and keep what private windows stay out of.
+    func openElsewhere(_ url: URL, except: Tab? = nil) -> Tab? {
+        if let open = Self.focusOpenPage(url, except: except) { return open }
+        guard isPrivate, let page = InternalPage(url: url), page != .newTab else { return nil }
+        let controller = Browser.shared.regularWindowController ?? Browser.shared.openWindow()
+        controller.window?.makeKeyAndOrderFront(nil)
+        return controller.state.newTab(url: url)
     }
 
     /// A blank tab that only served to get somewhere goes away once that place is another tab.
@@ -319,7 +335,7 @@ final class WindowState: NSObject {
     func openFromNewTab(_ url: URL, title: String? = nil) {
         if editingTabID == newTabEntry.id { editingTabID = nil }
         returnTo = nil
-        if Self.focusOpenPage(url) != nil { return }
+        if openElsewhere(url) != nil { return }
         let tab = Tab()
         add(tab)
         activate(tab)

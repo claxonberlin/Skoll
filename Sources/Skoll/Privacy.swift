@@ -40,7 +40,8 @@ enum Privacy {
 
     /// Applies the settings that live in WebKit rather than in Skoll's own code. Call at launch.
     static func apply() async {
-        for store in await stores() {
+        let privateStores = Browser.shared.windowControllers.flatMap { $0.state.privateSession?.allStores ?? [] }
+        for store in await stores() + privateStores {
             await store.httpCookieStore.setCookiePolicy(isOn(blockCookies) ? .disallow : .allow)
         }
     }

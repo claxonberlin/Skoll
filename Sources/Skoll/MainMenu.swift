@@ -93,6 +93,7 @@ enum MainMenu {
 
         main.addSubmenu("Window") {
             $0.addItem(target.item("New Window", "n", #selector(MenuTarget.newWindow)))
+            $0.addItem(target.item("New Private Window", "N", #selector(MenuTarget.newPrivateWindow)))
             $0.addItem(target.item("Close Window", "W", #selector(MenuTarget.closeWindow)))
             $0.addItem(.separator())
             $0.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -172,6 +173,7 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
     @objc func showSettings() { SettingsWindow.shared.show() }
     @objc func newTab() { state?.newTab(editing: true) }
     @objc func newWindow() { Browser.shared.openWindow() }
+    @objc func newPrivateWindow() { Browser.shared.openWindow(isPrivate: true) }
     @objc func editAddress() { if let tab = state?.activeTab { state?.beginEditing(tab) } }
     @objc func closeTab() { if let tab = state?.activeTab { state?.close(tab) } }
     @objc func copyAddress() {

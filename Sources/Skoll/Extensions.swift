@@ -116,6 +116,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             for pattern in ext.allRequestedMatchPatterns {
                 context.setPermissionStatus(.grantedExplicitly, for: pattern)
             }
+            // Private windows: only content blockers. Anything else runs on data it keeps and shares with
+            // the other windows, so it doesn't get to see them.
+            context.hasAccessToPrivateData = Self.blockers.contains(id)
             try controller.load(context)
             contexts[id] = context
             Self.log("Context loaded at \(context.baseURL)")
@@ -246,14 +249,21 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                                 openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         // WebKit wants the focused window first; the order is also the one Bitwarden refocuses by.
         let front = Browser.shared.keyWindowController
-        let browsers = Browser.shared.windowControllers.filter { $0 === front } + Browser.shared.windowControllers.filter { $0 !== front }
+        let visible = Browser.shared.windowControllers.filter { !$0.state.isPrivate || extensionContext.hasAccessToPrivateData }
+        let browsers = visible.filter { $0 === front } + visible.filter { $0 !== front }
         let own = extensionWindows.filter { $0.context === extensionContext }
         return own.filter(\.isKey) + browsers.map(\.state) + own.filter { !$0.isKey }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 focusedWindowFor extensionContext: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        extensionWindows.first { $0.isKey && $0.context === extensionContext } ?? Browser.shared.keyWindowController?.state
+        extensionWindows.first { $0.isKey && $0.context === extensionContext } ?? window(for: extensionContext)
+    }
+
+    /// The front window, or nil when that's a private one the extension may not see.
+    private func window(for context: WKWebExtensionContext) -> WindowState? {
+        guard let state = Browser.shared.keyWindowController?.state, !state.isPrivate || context.hasAccessToPrivateData else { return nil }
+        return state
     }
 
     /// windows.create: a popup gets a small window of its own (Bitwarden's passkey picker and unlock
@@ -288,7 +298,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                                 openNewTabUsing configuration: WKWebExtension.TabConfiguration,
                                 for extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any WKWebExtensionTab)?, (any Error)?) -> Void) {
-        guard let state = (configuration.window as? WindowState) ?? Browser.shared.keyWindowController?.state,
+        guard let state = (configuration.window as? WindowState) ?? window(for: extensionContext) ?? Browser.shared.regularWindowController?.state,
               let url = configuration.url else {
             completionHandler(nil, nil)
             return
@@ -300,7 +310,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openOptionsPageFor extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any Error)?) -> Void) {
-        if let url = extensionContext.optionsPageURL, let state = Browser.shared.keyWindowController?.state {
+        if let url = extensionContext.optionsPageURL, let state = Browser.shared.regularWindowController?.state {
             state.newTab(url: url)
         }
         completionHandler(nil)
@@ -447,7 +457,7 @@ extension WindowState: WKWebExtensionWindow {
         if window.isMiniaturized { return .minimized }
         return .normal
     }
-    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { isPrivate }
     func frame(for context: WKWebExtensionContext) -> CGRect { controller?.window?.frame ?? .null }
     func screenFrame(for context: WKWebExtensionContext) -> CGRect { controller?.window?.screen?.frame ?? .null }
 
