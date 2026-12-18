@@ -479,9 +479,10 @@ private struct TabRow: View {
                 .transition(.opacity)
             }
         }
-        .background { background }
         .overlay(alignment: .bottom) { progressBar }
         .clipShape(.rect(cornerRadius: Tokens.tabRadius, style: .continuous))
+        // Outside the clip, which would cut off the glass's shadow.
+        .background { background }
         .contentShape(.rect(cornerRadius: Tokens.tabRadius, style: .continuous))
         // Outside the clip, centered in the column gap; gone while lifted so the drag doesn't carry it.
         .overlay(alignment: .leading) {
@@ -639,18 +640,15 @@ private struct TabRow: View {
         // Experiment: a very faint outline groups an unfolded background tab with its rows.
         let outlined = !raised && !asButton && tab.isUnfolded
         return shape
-            // Raised: a flat fill on the glass sidebar (glass on glass reads as muddy).
-            .fill(raised ? (dark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
-                         : Color.primary.opacity(hovering ? 0.06 : 0))
-            .overlay {
-                shape.strokeBorder(dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05), lineWidth: 0.5)
-                    .opacity(raised ? 1 : 0)
-            }
+            // Raised: the system's Liquid Glass, which brings its own edge and shadow. A lifted row
+            // has a flat platter under it too, since the drag's picture may leave the glass out.
+            .fill(isLifted ? (dark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
+                           : Color.primary.opacity(hovering && !raised ? 0.06 : 0))
             .overlay {
                 shape.strokeBorder(Color.primary.opacity(dark ? 0.13 : 0.10), lineWidth: 1)
                     .opacity(outlined ? 1 : 0)
             }
-            .shadow(color: .black.opacity(raised ? (dark ? 0.25 : 0.06) : 0), radius: 1.5, y: 0.5)
+            .glassEffect(raised ? .regular : .identity, in: shape)
     }
 
     @ViewBuilder private var progressBar: some View {
