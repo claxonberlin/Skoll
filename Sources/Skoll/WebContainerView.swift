@@ -6,6 +6,10 @@ final class WebContainerView: NSView {
     private let clip = NSView()
     private let edge = HairlineView()
     private weak var webView: WKWebView?
+    /// Holds the web view shown, unless that's `baseWebView`.
+    private weak var host: WebViewHost?
+    /// For the self-test.
+    var hostCount: Int { clip.subviews.count { $0 is WebViewHost } }
 
     var isFullScreen = false { didSet { updateGeometry() } }
     /// The window has its background (a gradient, a colour or its own material): while a New Tab page
@@ -66,12 +70,18 @@ final class WebContainerView: NSView {
     @discardableResult
     func show(_ newWebView: WKWebView?) -> Bool {
         guard newWebView !== webView else { return false }
-        if webView !== baseWebView { webView?.removeFromSuperview() }
+        host?.leave()
+        host = nil
         webView = newWebView
         if let newWebView, newWebView !== baseWebView {
-            newWebView.frame = clip.bounds
-            newWebView.autoresizingMask = [.width, .height]
-            clip.addSubview(newWebView)
+            // Still in full screen since this tab was last shown: its holder is here, with the stand-in.
+            let parked = clip.subviews.lazy.compactMap { $0 as? WebViewHost }.first { $0.webView === newWebView }
+            let host = parked ?? WebViewHost(newWebView)
+            host.frame = clip.bounds
+            host.autoresizingMask = [.width, .height]
+            host.isParked = false
+            clip.addSubview(host)
+            self.host = host
         }
         // The New Tab page stays in place, already drawn, but hidden behind other pages: see-through
         // pages (Privacy, Passwords, History, Bookmarks) would show it otherwise.
@@ -84,7 +94,7 @@ final class WebContainerView: NSView {
         super.layout()
         clip.frame = bounds
         edge.frame = bounds
-        webView?.frame = clip.bounds
+        for case let host as WebViewHost in clip.subviews { host.frame = clip.bounds }
         baseWebView?.frame = clip.bounds
         updateGeometry()
     }
@@ -98,6 +108,33 @@ final class WebContainerView: NSView {
         super.viewDidChangeBackingProperties()
         updateGeometry()
     }
+
+    // MARK: The top of the page
+
+    /// The strip macOS could take for a title bar, with room to spare: while the pointer is over it the
+    /// window can't be moved (see `BrowserWindow.pointerOverPageTop`).
+    private var topStrip: NSRect {
+        let height = min(60, bounds.height)
+        return NSRect(x: 0, y: isFlipped ? 0 : bounds.height - height, width: bounds.width, height: height)
+    }
+    private var topTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let topTracking { removeTrackingArea(topTracking) }
+        // Always: the click that brings the window to the front could drag it too.
+        let area = NSTrackingArea(rect: topStrip, options: [.mouseEnteredAndExited, .activeAlways], owner: self)
+        addTrackingArea(area)
+        topTracking = area
+        // The strip may have moved under the pointer, or away from it. Not halfway a selection.
+        guard let window, NSEvent.pressedMouseButtons == 0 else { return }
+        setPointerOverTop(topStrip.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+    }
+
+    override func mouseEntered(with event: NSEvent) { setPointerOverTop(true) }
+    override func mouseExited(with event: NSEvent) { setPointerOverTop(false) }
+
+    private func setPointerOverTop(_ isOver: Bool) { (window as? BrowserWindow)?.pointerOverPageTop = isOver }
 
     private func updateGeometry() {
         let seeThrough = self.seeThrough
@@ -221,5 +258,51 @@ final class BackdropView: NSView {
         // Grain reads stronger on dark colours; ease it off there.
         grain.opacity = dark ? 0.16 : 0.22
         CATransaction.commit()
+    }
+}
+
+/// A web view's place in the window. When a page goes full screen, WebKit moves the web view to a
+/// window (and space) of its own and puts a stand-in where it was, to come back to. Taking the web
+/// view out then would blank the full screen space, so when another tab shows meanwhile, the place
+/// stays, hidden, until the page is back from full screen.
+private final class WebViewHost: NSView {
+    private(set) weak var webView: WKWebView?
+    var isParked = false { didSet { isHidden = isParked } }
+
+    init(_ webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: webView.frame)
+        webView.frame = bounds
+        webView.autoresizingMask = [.width, .height]
+        addSubview(webView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    /// Another tab shows: out of the window, or out of sight while the page is in full screen.
+    func leave() {
+        isParked = true
+        removeIfDone()
+    }
+
+    /// WebKit takes its stand-in away as the last step of leaving full screen.
+    override func willRemoveSubview(_ subview: NSView) {
+        super.willRemoveSubview(subview)
+        DispatchQueue.main.async { [weak self] in self?.removeIfDone() }
+    }
+
+    private func removeIfDone() {
+        guard isParked else { return }
+        if let webView, webView.superview === self {
+            // The stand-in is still here: WebKit isn't finished.
+            guard subviews.allSatisfy({ $0 === webView }) else { return }
+            webView.removeFromSuperview()
+        } else if !subviews.isEmpty {
+            return
+        }
+        removeFromSuperview()
     }
 }

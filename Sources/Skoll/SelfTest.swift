@@ -9,6 +9,17 @@ enum SelfTest {
         let env = ProcessInfo.processInfo.environment
         var report: [String: Any] = [:]
         let state = controller.state
+        // On its own: it loads no pages and waits for nothing.
+        if env["SKOLL_LETTERS_SELFTEST"] != nil {
+            report["letters"] = checkLetters()
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: output) }
+            return
+        }
+        if let pages = env["SKOLL_VIDEO_SELFTEST"] {
+            report["video"] = await checkVideoFullScreen(pages.split(separator: ",").compactMap { URL(string: String($0)) })
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: output) }
+            return
+        }
         // Extensions' rules compile in the background after loading: give them a moment.
         try? await Task.sleep(for: .seconds(Double(env["SKOLL_SELFTEST_WAIT"] ?? "") ?? 3))
         report["extensions"] = Extensions.shared.contexts.mapValues { context in
@@ -83,6 +94,8 @@ enum SelfTest {
         if env["SKOLL_PRIVATE_SELFTEST"] != nil { report["private"] = await checkPrivate(in: controller) }
         if env["SKOLL_APPEARANCE_SELFTEST"] != nil { report["appearance"] = await checkAppearance(in: controller) }
         if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
+        if env["SKOLL_FULLSCREEN_SELFTEST"] != nil { report["fullscreen"] = await checkFullScreen(in: controller) }
+        if env["SKOLL_EXTENSIONS_SELFTEST"] != nil { report["extensionsMenu"] = await checkExtensionsMenu() }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
         report["tabViews"] = state.tabs.map { tab -> String in
             guard let view = tab.webView else { return "(no view) \(tab.url?.absoluteString ?? "")" }
@@ -97,6 +110,114 @@ enum SelfTest {
         NSLog("Skoll self-test written to \(output.path)")
     }
 
+    /// The Extensions menu and Settings page: their entries, an extension's window, and turning each one
+    /// on and off (without the question, which would wait for an answer).
+    private static func checkExtensionsMenu() async -> [String: Any] {
+        let installed = InstalledExtensions.shared
+        var result: [String: Any] = ["menu bar": NSApp.mainMenu?.items.map(\.title) ?? []]
+        guard let menu = NSApp.mainMenu?.items.first(where: { $0.title == "Extensions" })?.submenu else { return result }
+        func titles() -> [String] {
+            menu.delegate?.menuNeedsUpdate?(menu)
+            return menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.submenu.map { " > \($0.items.map(\.title))" } ?? "") }
+        }
+        func until(_ done: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !done(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        result["menu"] = titles()
+        let startedOn = installed.running
+        result["on at launch"] = startedOn.sorted()
+        for entry in installed.entries {
+            var report: [String: Any] = ["question": entry.accessExplanation, "access": entry.access]
+            report["turned on"] = await installed.turnOn(entry.id)
+            report["menu while on"] = titles()
+            func panels() -> [NSWindow] { NSApp.windows.filter { $0 is NSPanel && $0.title == entry.name && $0.isVisible } }
+            if let item = menu.items.first(where: { $0.title == entry.name }), let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+                await until { (panels().first?.contentView as? WKWebView)?.isLoading == false && panels().first?.contentView?.frame.width != 380 }
+                NSApp.sendAction(action, to: item.target, from: item)
+                report["windows after two clicks"] = panels().count
+                if let view = panels().first?.contentView as? WKWebView {
+                    // Late content included: until the text has been the same for a second.
+                    _ = try? await view.callAsyncJavaScript("""
+                        let last = null, since = Date.now();
+                        const end = since + 8000;
+                        while (Date.now() < end && Date.now() - since < 1000) {
+                          const text = document.body.innerText;
+                          if (text !== last) { last = text; since = Date.now(); }
+                          await new Promise((r) => setTimeout(r, 50));
+                        }
+                        """, contentWorld: .page)
+                    report["overflow"] = (try? await view.callAsyncJavaScript(
+                        "const r = document.scrollingElement; return [r.scrollWidth - innerWidth, r.scrollHeight - innerHeight].join()",
+                        contentWorld: .page)) as? String ?? "eval failed"
+                    report["window"] = "\(view.url?.absoluteString ?? "nil") \(view.frame.size)"
+                    await snapshot(view, "extension-\(entry.id)")
+                }
+            }
+            installed.turnOff(entry.id)
+            report["windows after turning off"] = panels().count
+            report["loaded after turning off"] = Extensions.shared.contexts[entry.id] != nil
+            report["menu while off"] = titles()
+            if startedOn.contains(entry.id) { report["turned on again"] = await installed.turnOn(entry.id) }
+            result[entry.id] = report
+        }
+        // The Settings page, through the menu's own item.
+        if let item = menu.items.first, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        func settings() -> NSWindow? { NSApp.windows.first { $0.toolbar?.identifier == "SkollSettings" && $0.isVisible } }
+        await until { settings()?.contentView?.alphaValue == 1 }
+        result["settings"] = settings().map { "\($0.title) \($0.frame.size)" } ?? "not shown"
+        if let folder = ProcessInfo.processInfo.environment["SKOLL_PAGES_SNAPSHOTS"], let view = settings()?.contentView,
+           let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: image)
+            try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appending(path: "settings-extensions.png"))
+        }
+        return result
+    }
+
+    /// The letters of tabs of one site in a narrow sidebar. Every entry should be true. The tabs are
+    /// added as from a saved session, so nothing loads.
+    private static func checkLetters() -> [String: Bool] {
+        let window = Browser.shared.openWindow(), state = window.state
+        var result: [String: Bool] = [:]
+        func add(_ address: String, to state: WindowState) -> Tab {
+            let tab = Tab(restoring: URL(string: address)!, title: address, history: nil, favicon: nil)
+            state.restore(tab)
+            return tab
+        }
+        func label(_ tab: Tab) -> String { state.siteLabel(for: tab) ?? "nil" }
+        let a = add("https://letters.example/a", to: state)
+        result["alone: no letter"] = label(a) == "Letters"
+        let b = add("https://letters.example/b", to: state), other = add("https://other.example/", to: state)
+        result["A and B"] = [a, b, other].map(label) == ["Letters A", "Letters B", "Other"]
+        let c = add("https://letters.example/c", to: state)
+        state.tabs.reverse()
+        result["kept when moved"] = [a, b, c].map(label) == ["Letters A", "Letters B", "Letters C"]
+        state.close(b)
+        result["kept when B closes"] = [a, c].map(label) == ["Letters A", "Letters C"]
+        let d = add("https://letters.example/d", to: state)
+        result["new tab takes B"] = [a, c, d].map(label) == ["Letters A", "Letters C", "Letters B"]
+        a.url = URL(string: "https://letters.example/another-page")
+        result["kept on the same site"] = label(a) == "Letters A"
+        a.url = URL(string: "https://other.example/2")
+        result["another site: first free there"] = [other, a].map(label) == ["Other A", "Other B"]
+        let e = add("https://letters.example/e", to: state)
+        result["A free again"] = [c, d, e].map(label) == ["Letters C", "Letters B", "Letters A"]
+        // Saved and restored, as after a restart.
+        let before = state.tabs.map(label)
+        if let saved = Session.snapshot(of: [window]).windows.first, let data = try? JSONEncoder().encode(saved),
+           let snapshot = try? JSONDecoder().decode(Session.WindowSnapshot.self, from: data) {
+            let copy = Browser.shared.openWindow()
+            Session.restore(Session.WindowSnapshot(frame: nil, activeIndex: nil, tabs: snapshot.tabs), into: copy)
+            result["kept after a restart"] = copy.state.tabs.map { copy.state.siteLabel(for: $0) ?? "nil" } == before
+        }
+        state.close(d)
+        state.close(c)
+        result["last one left: no letter"] = label(e) == "Letters"
+        result["still A next to a new one"] = label(add("https://letters.example/f", to: state)) == "Letters B" && label(e) == "Letters A"
+        return result
+    }
+
     /// Containers. With SKOLL_CONTAINERS="A=127.0.0.1" and the test server running: a tab going from
     /// localhost (no container) to 127.0.0.1 and back. Without it: where Google's addresses go.
     private static func checkContainers(in controller: BrowserWindowController) async -> [String: Any] {
@@ -107,7 +228,11 @@ enum SelfTest {
             for address in ["https://mail.google.com/mail/u/0/", "https://gmail.com/", "https://www.youtube.com/watch?v=1", "https://youtu.be/1",
                             "https://www.google.com/search?q=a", "https://google.nl/", "https://www.google.co.uk/maps/place/x", "https://maps.google.com/",
                             "https://docs.google.com/forms/d/1", "https://forms.gle/1", "https://calendar.google.com/", "https://accounts.google.com/signin",
-                            "https://www.google.com/accounts/SetSID", "https://google.github.io/", "https://notgoogle.com/", "https://example.com/"] {
+                            "https://www.google.com/accounts/SetSID", "https://google.github.io/", "https://notgoogle.com/", "https://example.com/",
+                            "https://www.facebook.com/me", "https://www.messenger.com/", "https://www.threads.com/@a", "https://www.instagram.com/a/",
+                            "https://web.whatsapp.com/", "https://www.meta.ai/", "https://accountscenter.instagram.com/",
+                            "https://www.facebook.com/v19.0/dialog/oauth?client_id=1", "https://www.facebook.com/login.php?next=https%3A%2F%2Fwww.facebook.com%2Fv19.0%2Fdialog%2Foauth",
+                            "https://www.facebook.com/login.php?next=https%3A%2F%2Fwww.facebook.com%2Fme", "https://www.facebook.com/login/"] {
                 routes[address] = Containers.match(URL(string: address)!)?.name ?? "-"
             }
             let gmail = Containers.googlePresets[0].id, mail = URL(string: "https://mail.google.com/")!, accounts = URL(string: "https://accounts.google.com/")!
@@ -115,6 +240,16 @@ enum SelfTest {
             func go(_ to: URL, _ from: URL?, _ explicit: Bool, _ current: UUID? = gmail) -> String {
                 name(Containers.destination(for: to, current: current, from: from, explicit: explicit))
             }
+            let instagram = Containers.metaPresets[1].id, insta = URL(string: "https://www.instagram.com/")!
+            let dialog = URL(string: "https://www.facebook.com/v19.0/dialog/oauth?client_id=1")!, step = URL(string: "https://www.facebook.com/two_step_verification/")!
+            let metaMoves = [
+                "site → Facebook login": go(dialog, company, false, nil), "login → next step": go(step, dialog, false, nil),
+                "next step → another": go(URL(string: "https://www.facebook.com/privacy/consent/")!, step, false, nil),
+                "login → site": go(company, step, false, nil), "site → facebook.com link": go(step, company, true, nil),
+                "typed facebook.com": go(step, nil, true, nil), "instagram → Facebook login": go(dialog, insta, false, instagram),
+                "instagram's login → next step": go(step, dialog, false, instagram), "instagram's login → instagram": go(insta, step, false, instagram),
+                "instagram → facebook.com link": go(step, insta, true, instagram), "instagram → other site": go(company, insta, true, instagram),
+            ]
             // The persistent kind of store, with extensions, under a throwaway name.
             let id = UUID()
             var persistent = "no"
@@ -128,7 +263,7 @@ enum SelfTest {
             }
             try? await Task.sleep(for: .seconds(1))
             try? await WKWebsiteDataStore.remove(forIdentifier: id)
-            return ["routes": routes, "persistentStoreLoads": persistent, "moves": [
+            return ["routes": routes, "metaMoves": metaMoves, "persistentStoreLoads": persistent, "moves": [
                 "gmail → accounts": go(accounts, mail, false), "default → accounts": go(accounts, company, false, nil),
                 "gmail → other site (link)": go(company, mail, true), "gmail → other site (redirect)": go(company, mail, false),
                 "accounts → company login": go(company, accounts, false), "company login → accounts": go(accounts, company, false),
@@ -317,8 +452,7 @@ enum SelfTest {
     private static func checkTitlebar(in controller: BrowserWindowController) async -> [String: Any] {
         guard let window = controller.window, let close = window.standardWindowButton(.closeButton),
               let container = close.superview?.superview, let frameView = window.contentView?.superview else { return ["error": "no title bar"] }
-        controller.state.newTab(url: URL(string: "https://example.com/")!)
-        try? await Task.sleep(for: .seconds(3))
+        await waitForLoad(controller.state.newTab(url: URL(string: "https://example.com/")!))
         func measure() -> String {
             let size = window.frame.size
             // What a click lands on near the top of the page.
@@ -335,6 +469,69 @@ enum SelfTest {
         result["3 title set, same turn"] = measure()
         try? await Task.sleep(for: .seconds(1))
         result["4 title set, settled"] = measure()
+        result["drags"] = await checkDrags(in: controller)
+        return result
+    }
+
+    /// Drags in a text field at the very top of a page and in the sidebar, in the key window and in
+    /// one behind it: what AppKit wanted to move the window by, what it was allowed to, and the text selected.
+    private static func checkDrags(in controller: BrowserWindowController) async -> [String: Any] {
+        guard let window = controller.window as? BrowserWindow, let webView = controller.state.activeTab?.webView else { return ["error": "no page"] }
+        _ = try? await webView.callAsyncJavaScript("""
+            const field = document.createElement('input');
+            field.id = 'top'; field.value = 'text to select by dragging over it';
+            field.style.cssText = 'position: fixed; left: 100px; top: 2px; width: 300px; height: 40px; font: 16px monospace';
+            document.body.append(field);
+            """, contentWorld: .page)
+        let other = Browser.shared.openWindow()
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+        }
+        func wait(_ condition: () async -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if await condition() { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        var result: [String: Any] = [:]
+        let pageX = webView.convert(NSPoint.zero, to: nil).x + 120
+        for isKey in [true, false] {
+            for (place, x, top) in [("page 8", pageX, 8.0), ("page 24", pageX, 24), ("page 36", pageX, 36), ("sidebar 24", 90, 24)] {
+                NSApp.activate()
+                let front = isKey ? window : other.window
+                front?.makeKeyAndOrderFront(nil)
+                let ready = await wait { front?.isKeyWindow == true }
+                _ = try? await webView.evaluateJavaScript("document.getElementById('top').setSelectionRange(0, 0); document.getElementById('top').blur(); 0")
+                window.dragLog = []
+                var finished = false
+                let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { finished = true; return $0 }
+                let start = NSPoint(x: x, y: window.frame.height - top)
+                NSApp.postEvent(event(.leftMouseDown, start), atStart: false)
+                for step in 1...6 { NSApp.postEvent(event(.leftMouseDragged, NSPoint(x: start.x + Double(step) * 15, y: start.y)), atStart: false) }
+                NSApp.postEvent(event(.leftMouseUp, NSPoint(x: start.x + 90, y: start.y)), atStart: false)
+                let arrived = await wait { finished }
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                func selected() async -> Int {
+                    (try? await webView.evaluateJavaScript("document.getElementById('top').selectionEnd - document.getElementById('top').selectionStart")) as? Int ?? -1
+                }
+                if isKey, place.hasPrefix("page") { _ = await wait { await selected() > 0 } }
+                result["\(isKey ? "key" : "behind") \(place)"] = "ready=\(ready) arrived=\(arrived) drags=\(window.dragLog ?? []) selected=\(await selected())"
+            }
+        }
+        window.dragLog = nil
+        // Pointer over the top of the page and away again: movable follows, the title bar stays put.
+        let bar = window.standardWindowButton(.closeButton)?.superview?.superview
+        for isOver in [true, false] {
+            let crossing = NSEvent.enterExitEvent(with: isOver ? .mouseEntered : .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+            if isOver { window.pageArea?.mouseEntered(with: crossing) } else { window.pageArea?.mouseExited(with: crossing) }
+            let movable = window.isMovable
+            try? await Task.sleep(for: .milliseconds(100))
+            result["pointer \(isOver ? "over" : "off") page top"] = "movable=\(movable) bar=\(bar?.frame ?? .zero) strips=\(window.pageArea?.trackingAreas.map(\.rect) ?? [])"
+        }
         return result
     }
 
@@ -485,6 +682,152 @@ enum SelfTest {
               let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
         else { return }
         try? png.write(to: URL(fileURLWithPath: folder).appending(path: "\(name).png"))
+    }
+
+    /// Switching tabs while a page is in full screen: it stays there, and comes back to its own tab.
+    /// Takes over the screen for a few seconds.
+    private static func checkFullScreen(in controller: BrowserWindowController) async -> [String: Any] {
+        let state = controller.state
+        var steps: [String] = []
+        func until(_ done: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !done(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        let other = state.newTab(url: URL(string: "https://example.com/")!)
+        await waitForLoad(other)
+        let tab = state.newTab(url: URL(string: "https://example.org/")!)
+        await waitForLoad(tab)
+        guard let view = tab.webView else { return ["error": "no web view"] }
+        func note(_ name: String) {
+            let place = view.window == nil ? "none" : view.window === controller.window ? "browser" : "full screen"
+            steps.append("\(name): window=\(place) state=\(view.fullscreenState.rawValue) hidden=\(view.isHiddenOrHasHiddenAncestor) "
+                + "size=\(Int(view.frame.width))x\(Int(view.frame.height)) hosts=\(controller.webHostCount)")
+        }
+        func enter() async {
+            _ = try? await view.callAsyncJavaScript("await document.documentElement.requestFullscreen()", contentWorld: .page)
+            await until { view.fullscreenState == .inFullscreen }
+        }
+        func settle() async { try? await Task.sleep(for: .milliseconds(700)) }
+        note("start")
+        await enter(); note("entered")
+        state.activeTabID = other.id
+        await settle(); note("other tab")
+        state.activeTabID = tab.id
+        await settle(); note("back to tab")
+        state.activeTabID = other.id
+        await settle()
+        _ = try? await view.callAsyncJavaScript("await document.exitFullscreen()", contentWorld: .page)
+        await until { view.fullscreenState == .notInFullscreen && view.window == nil }
+        note("left behind another tab")
+        steps.append("other tab shown: \(other.webView?.window === controller.window)")
+        state.activeTabID = tab.id
+        await settle(); note("shown again")
+        await enter(); note("entered again")
+        _ = try? await view.callAsyncJavaScript("await document.exitFullscreen()", contentWorld: .page)
+        await until { view.fullscreenState == .notInFullscreen && view.window === controller.window }
+        await settle(); note("left in its own tab")
+        await enter()
+        func fullScreenWindows() -> Int { NSApp.windows.count { $0 !== controller.window && $0.isVisible && $0.styleMask.contains(.fullScreen) } }
+        let open = fullScreenWindows()
+        state.close(tab)
+        await until { fullScreenWindows() == 0 }
+        steps.append("closed in full screen: windows \(open) -> \(fullScreenWindows()) hosts=\(controller.webHostCount)")
+        return ["steps": steps]
+    }
+
+    /// The media row's full screen button on each page's first video, in a private window (so nothing
+    /// is remembered), from a background tab. Takes over the screen for a few seconds a page.
+    /// TestPages/player.html has the cases.
+    private static func checkVideoFullScreen(_ pages: [URL]) async -> [String: Any] {
+        let window = Browser.shared.openWindow(isPrivate: true), state = window.state
+        var result: [String: Any] = [:]
+        func until(_ seconds: Double = 10, _ done: () async -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while ContinuousClock.now < deadline {
+                if await done() { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        for page in pages {
+            var entry: [String: Any] = [:]
+            NSApp.activate()
+            window.window?.makeKeyAndOrderFront(nil)
+            guard await until(5, { window.window?.occlusionState.contains(.visible) == true }) else {
+                result["stopped"] = "the window isn't visible (covered, or the screen is locked or asleep)"
+                break
+            }
+            let tab = state.newTab(url: page)
+            await waitForLoad(tab)
+            guard let view = tab.webView else { continue }
+            let look = """
+                let doc = document;
+                const frame = document.querySelector('iframe#player');
+                if (frame) { try { doc = frame.contentDocument ?? doc; } catch {} }
+                const v = doc.querySelector('video'), f = doc.fullscreenElement, r = v?.getBoundingClientRect();
+                return JSON.stringify({ element: f ? f.tagName + '#' + f.id : 'none', paused: v?.paused, time: Math.round(v?.currentTime ?? -1),
+                  fills: r ? Math.max(r.width / doc.defaultView.innerWidth, r.height / doc.defaultView.innerHeight).toFixed(2) : '-' });
+                """
+            func looks() async -> String { (try? await view.callAsyncJavaScript(look, contentWorld: .page)) as? String ?? "failed" }
+            _ = try? await view.callAsyncJavaScript("""
+                let doc = document;
+                const frame = document.querySelector('iframe#player');
+                if (frame) doc = frame.contentDocument;
+                const v = doc.querySelector('video'); v.muted = false; v.volume = 0.01; v.play(); return 0;
+                """, contentWorld: .page)
+            if let script = ProcessInfo.processInfo.environment["SKOLL_PROBE_SCRIPT"], page.host() != "localhost" {
+                entry["script"] = (try? await view.callAsyncJavaScript(script, contentWorld: .page)) as? String ?? "failed"
+            }
+            entry["media row"] = await until { tab.media != nil }
+            await snapshot(view, "video-before-\(page.fragment ?? page.host() ?? "page")")
+            entry["button"] = await until(2) { tab.media?.canFullScreen == true }
+            // A site's player may still reload or pause itself at first: go on once it has really played.
+            if page.host() != "localhost" {
+                entry["settled"] = await until(20) {
+                    _ = try? await view.callAsyncJavaScript("const v = document.querySelector('video'); if (v?.paused) v.play(); return 0", contentWorld: .page)
+                    return tab.media.map { $0.canFullScreen && $0.isPlaying && $0.time > 3 } ?? false
+                }
+            }
+            entry["before"] = await looks()
+            if tab.media?.canFullScreen == true {
+                state.showNewTab(editing: false)
+                _ = await until { view.window == nil || view.isHiddenOrHasHiddenAncestor }
+                // What happens on the way, the site's own calls included.
+                _ = try? await view.callAsyncJavaScript("""
+                    const log = window.__fsLog = [], start = performance.now();
+                    const name = (e) => e ? (e.tagName ?? e.nodeName) + '#' + (e.id ?? '') : 'none';
+                    const note = (m) => log.push(Math.round(performance.now() - start) + ' ' + m);
+                    for (const type of ['fullscreenchange', 'fullscreenerror'])
+                      document.addEventListener(type, (e) => note(type + ' ' + name(e.target) + ' now ' + name(document.fullscreenElement)), true);
+                    for (const [proto, names] of [[Document.prototype, ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen']],
+                                                  [Element.prototype, ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen']]])
+                      for (const n of names) {
+                        const old = proto[n];
+                        if (old) proto[n] = function () { note('page calls ' + n + ' on ' + name(this)); return old.apply(this, arguments); };
+                      }
+                    return 0;
+                    """, contentWorld: .page)
+                var states = ["\(view.fullscreenState.rawValue)"]
+                tab.toggleFullScreen()
+                entry["1 entered"] = await until {
+                    let now = "\(view.fullscreenState.rawValue)\(view.window == nil ? " no window" : "")\(view.isHiddenOrHasHiddenAncestor ? " hidden" : "")"
+                    if states.last != now { states.append(now) }
+                    return view.fullscreenState == .inFullscreen && tab.media?.isFullScreen == true
+                }
+                entry["WebKit states"] = states
+                entry["events"] = (try? await view.callAsyncJavaScript("return window.__fsLog.join(' | ')", contentWorld: .page)) as? String ?? "failed"
+                entry["refusal"] = (try? await view.callAsyncJavaScript("return window.__skollMedia.refusal", in: tab.mediaFrame, contentWorld: MediaBridge.world)).map { "\($0)" } ?? "none"
+                try? await Task.sleep(for: .milliseconds(1200))
+                entry["2 in full screen"] = await looks()
+                await snapshot(view, "video-\(page.fragment ?? page.host() ?? "page")")
+                tab.toggleFullScreen()
+                entry["3 left"] = await until { view.fullscreenState == .notInFullscreen && tab.media?.isFullScreen == false && view.window === window.window }
+                entry["4 after"] = await looks()
+            }
+            result[page.absoluteString] = entry
+            state.close(tab)
+        }
+        return result
     }
 
     private static func waitForLoad(_ tab: Tab, timeout: Duration = .seconds(20)) async {

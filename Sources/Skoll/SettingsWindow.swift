@@ -18,7 +18,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         let pane = pane.flatMap { SettingsPane.shown.contains($0) ? $0 : nil }
         select(pane ?? self.pane, animated: window.isVisible)
         window.makeKeyAndOrderFront(nil)
-        // Nothing focused at first: otherwise the first text field (Homepage) is selected.
+        // Nothing focused at first.
         DispatchQueue.main.async { window.makeFirstResponder(nil) }
     }
 
@@ -153,11 +153,11 @@ private struct PaneRoot: View {
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, tabs, search, websites, advanced
+    case general, appearance, tabs, extensions, websites, developer
 
     /// The panes in the toolbar. Websites (site permissions) moved to the Safety page; add it back
     /// here to restore it.
-    static let shown: [SettingsPane] = [.general, .appearance, .tabs, .search, .advanced]
+    static let shown: [SettingsPane] = [.general, .appearance, .tabs, .extensions, .developer]
 
     var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier("settings.\(rawValue)") }
 
@@ -166,9 +166,9 @@ enum SettingsPane: String, CaseIterable {
         case .general: "General"
         case .appearance: "Appearance"
         case .tabs: "Tabs"
-        case .search: "Search"
+        case .extensions: "Extensions"
         case .websites: "Websites"
-        case .advanced: "Advanced"
+        case .developer: "Developer"
         }
     }
 
@@ -177,9 +177,9 @@ enum SettingsPane: String, CaseIterable {
         case .general: "gearshape"
         case .appearance: "paintpalette"
         case .tabs: "sidebar.left"
-        case .search: "magnifyingglass"
+        case .extensions: ProviderKind.extensions.symbol
         case .websites: "globe"
-        case .advanced: "gearshape.2"
+        case .developer: "hammer"
         }
     }
 
@@ -188,9 +188,9 @@ enum SettingsPane: String, CaseIterable {
         case .general: GeneralSettings()
         case .appearance: AppearanceSettings()
         case .tabs: TabsSettings()
-        case .search: SearchSettings()
+        case .extensions: ExtensionsSettings()
         case .websites: WebsitesSettings()
-        case .advanced: AdvancedSettings()
+        case .developer: DeveloperSettings()
         }
     }
 }
@@ -217,13 +217,9 @@ enum DefaultBrowser {
 
 private struct GeneralSettings: View {
     @State private var isDefault = DefaultBrowser.isSkoll
-    @AppStorage("settings.startup") private var startup = "restore"
-    @AppStorage("settings.newWindow") private var newWindow = "newTab"
-    @AppStorage("settings.homepage") private var homepage = "https://www.apple.com/"
-    @AppStorage("settings.downloadsFolder") private var downloads = "Downloads"
-    @AppStorage("settings.askWhereToSave") private var askWhere = false
-    @AppStorage("settings.removeDownloads") private var removeDownloads = "oneDay"
-    @AppStorage("settings.openSafeFiles") private var openSafe = true
+    @AppStorage(SearchEngine.key) private var engine = SearchEngine.duckDuckGo
+    @AppStorage(DownloadSettings.folderKey) private var folderPath = ""
+    @AppStorage(DownloadSettings.askKey) private var askWhere = false
 
     var body: some View {
         Form {
@@ -237,41 +233,58 @@ private struct GeneralSettings: View {
                         Button("Make Default") { Task { isDefault = await DefaultBrowser.make() } }
                     }
                 }
-            }
-            Section("Startup") {
-                Picker("Skoll opens with", selection: $startup) {
-                    Text("A new window").tag("window")
-                    Text("All windows from last session").tag("restore")
-                    Text("Homepage").tag("homepage")
+                Picker("Search engine", selection: $engine) {
+                    ForEach(SearchEngine.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                Picker("New windows open with", selection: $newWindow) {
-                    Text("New Tab page").tag("newTab")
-                    Text("Homepage").tag("homepage")
-                    Text("Empty page").tag("empty")
-                }
-                TextField("Homepage", text: $homepage)
             }
             Section("Downloads") {
-                Picker("Save files to", selection: $downloads) {
-                    Text("Downloads").tag("Downloads")
-                    Text("Desktop").tag("Desktop")
-                    Text("Documents").tag("Documents")
+                Picker("Save files to", selection: folder) {
+                    ForEach(folders, id: \.self) { Text(FileManager.default.displayName(atPath: $0.path)).tag(Optional($0)) }
+                    Divider()
+                    Text("Other…").tag(URL?.none)
                 }
                 Toggle("Ask where to save each file", isOn: $askWhere)
-                Picker("Remove download list items", selection: $removeDownloads) {
-                    Text("After one day").tag("oneDay")
-                    Text("When Skoll quits").tag("quit")
-                    Text("Upon successful download").tag("success")
-                    Text("Manually").tag("manual")
-                }
-                Toggle("Open “safe” files after downloading", isOn: $openSafe)
             }
         }
         .formStyle(.grouped)
     }
+
+    /// ~/Downloads, and the chosen folder when that's another one.
+    private var folders: [URL] {
+        let standard = DownloadSettings.standardFolder, chosen = DownloadSettings.folder(at: folderPath)
+        return chosen.path == standard.path ? [standard] : [standard, chosen]
+    }
+
+    /// The folder in use; nil is Other…, which asks for one.
+    private var folder: Binding<URL?> {
+        Binding { folders.last } set: { url in
+            if let url {
+                folderPath = url.path
+            } else {
+                // After the menu has closed.
+                DispatchQueue.main.async { chooseFolder() }
+            }
+        }
+    }
+
+    private func chooseFolder() {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.directoryURL = DownloadSettings.folder
+        panel.beginSheetModal(for: window) { answer in
+            if answer == .OK, let url = panel.url { folderPath = url.path }
+        }
+    }
 }
 
+/// The same groups, in the same order, as the Appearance menu.
 private struct AppearanceSettings: View {
+    @AppStorage(Appearance.key) private var mode = "auto"
+    @AppStorage(SidebarSize.key) private var sidebarSize = SidebarSize.auto
     @AppStorage(Backgrounds.settingKey) private var newTabBackground = Backgrounds.Provider.system.rawValue
     @AppStorage(Backgrounds.rotatesKey) private var gradientRotates = true
     @AppStorage(Backgrounds.frequencyKey) private var frequency = Backgrounds.Frequency.hourly
@@ -311,6 +324,16 @@ private struct AppearanceSettings: View {
     var body: some View {
         Form {
             Section {
+                Picker("Mode", selection: Binding { mode } set: { Appearance.set($0) }) {
+                    ForEach(Appearance.modes, id: \.1) { Text($0.0).tag($0.1) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Sidebar", selection: Binding { sidebarSize } set: { SidebarSize.set($0) }) {
+                    ForEach(SidebarSize.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            Section {
                 Picker("Style", selection: style) {
                     Text("Specific Gradient").tag(Style.specific)
                     Text("Rotating Gradient").tag(Style.rotating)
@@ -346,59 +369,25 @@ private struct AppearanceSettings: View {
 }
 
 private struct TabsSettings: View {
-    @AppStorage("settings.sidebarSide") private var side = "left"
-    @AppStorage("settings.compactTabs") private var compact = false
     @AppStorage("settings.newTabAtTop") private var newTabAtTop = true
     @Bindable private var folding = RichTabs.shared
-    @AppStorage("settings.mediaRows") private var mediaRows = true
-    @AppStorage("settings.openLinksInBackground") private var background = true
-    @AppStorage("settings.cmdClickNewTab") private var cmdClick = true
-    @AppStorage("settings.archiveAfter") private var archiveAfter = "12h"
-    @AppStorage("settings.confirmCloseMany") private var confirmClose = true
-    @AppStorage("settings.closeTabsAfterSleep") private var closeAfterSleep = false
 
     var body: some View {
         Form {
-            Section("Sidebar") {
-                Picker("Show sidebar on", selection: $side) {
-                    Text("Left").tag("left")
-                    Text("Right").tag("right")
-                }
-                .pickerStyle(.segmented)
-                Picker("New Tab", selection: $newTabAtTop) {
+            Section {
+                Picker("New Tab Button", selection: $newTabAtTop) {
                     Text("At the top of the tabs").tag(true)
                     Text("At the end of the tabs").tag(false)
                 }
-                Toggle("Compact tabs", isOn: $compact)
-                Toggle("Show media controls under playing tabs", isOn: $mediaRows)
             }
             Section {
                 ForEach(RichTabKind.allCases, id: \.rawValue) { kind in
                     Toggle(kind.name, isOn: $folding[unfolds: kind])
                 }
             } header: {
-                Text("Rich Tabs")
+                Text("Automatically unfold Rich Tabs")
             } footer: {
                 Text("Rich Tabs show extra controls under their title. Those turned on here unfold automatically; the others stay folded until you click the tab’s chevron.")
-                    .foregroundStyle(.secondary)
-            }
-            Section("Opening") {
-                Toggle("Open links from other apps in the background", isOn: $background)
-                Toggle("⌘-click opens a link in a new tab", isOn: $cmdClick)
-            }
-            Section {
-                Picker("Archive unpinned tabs after", selection: $archiveAfter) {
-                    Text("12 hours").tag("12h")
-                    Text("1 day").tag("1d")
-                    Text("1 week").tag("1w")
-                    Text("Never").tag("never")
-                }
-                Toggle("Confirm before closing multiple tabs", isOn: $confirmClose)
-                Toggle("Unload background tabs when the Mac sleeps", isOn: $closeAfterSleep)
-            } header: {
-                Text("Cleanup")
-            } footer: {
-                Text("Archived tabs stay in History and can be reopened from there.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -457,43 +446,65 @@ private struct SwatchPicker: View {
     }
 }
 
-private struct SearchSettings: View {
-    @AppStorage("settings.searchEngine") private var engine = "DuckDuckGo"
-    @AppStorage("settings.suggestions") private var suggestions = true
-    @AppStorage("settings.suggestBookmarks") private var bookmarks = true
-    @AppStorage("settings.suggestHistory") private var history = true
-    @AppStorage("settings.suggestTabs") private var tabs = true
-    @AppStorage("settings.preload") private var preload = false
-    @AppStorage("settings.quickSearch") private var quickSearch = true
-
-    private let engines = ["DuckDuckGo", "Google", "Bing", "Ecosia", "Kagi", "Startpage"]
+/// The installed extensions (`InstalledExtensions`), each with its switch.
+private struct ExtensionsSettings: View {
+    private let installed = InstalledExtensions.shared
+    /// The one being asked about: its switch shows on until the answer.
+    @State private var asking: String?
 
     var body: some View {
         Form {
             Section {
-                Picker("Search engine", selection: $engine) {
-                    ForEach(engines, id: \.self) { Text($0).tag($0) }
+                ForEach(installed.entries) { entry in
+                    Toggle(isOn: Binding(
+                        get: { installed.isOn(entry.id) || asking == entry.id },
+                        set: { set($0, entry.id) })) {
+                        HStack(spacing: 10) {
+                            Group {
+                                if let icon = entry.icon(Tokens.Icon.large) {
+                                    Image(nsImage: icon)
+                                } else {
+                                    Image(systemName: ProviderKind.extensions.symbol).font(.system(size: Tokens.Icon.large))
+                                }
+                            }
+                            .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(entry.name)
+                                    if let version = entry.webExtension.displayVersion {
+                                        Text(version).font(.callout).foregroundStyle(.tertiary)
+                                    }
+                                }
+                                Group {
+                                    if let about = entry.webExtension.displayDescription, !about.isEmpty { Text(about) }
+                                    Text(entry.access)
+                                }
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                 }
-                Toggle("Include search engine suggestions", isOn: $suggestions)
-            }
-            Section("Address bar suggestions") {
-                Toggle("Bookmarks", isOn: $bookmarks)
-                Toggle("History", isOn: $history)
-                Toggle("Open tabs", isOn: $tabs)
-                Toggle("Preload top hit in the background", isOn: $preload)
-            }
-            Section {
-                Toggle("Enable Quick Website Search", isOn: $quickSearch)
-                LabeledContent("Sites") {
-                    Text("wikipedia.org, github.com, youtube.com")
-                        .foregroundStyle(.secondary)
+                if installed.entries.isEmpty {
+                    Text("No extensions installed").foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Type a site's name before your search, like “wiki aurora”, to search that site directly.")
+                Text("""
+                    Skoll looks for the Safari web extensions in your apps each time it opens. Pages that are already \
+                    open follow a change once you reload them. Blockers and password managers are on the Safety page.
+                    """)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func set(_ on: Bool, _ id: String) {
+        guard on else { return installed.turnOff(id) }
+        guard asking == nil else { return }
+        asking = id
+        installed.askToTurnOn(id, in: NSApp.keyWindow) { asking = nil }
     }
 }
 
@@ -574,36 +585,13 @@ private struct WebsitesSettings: View {
     }
 }
 
-private struct AdvancedSettings: View {
-    @AppStorage("settings.fullAddress") private var fullAddress = false
-    @AppStorage("settings.minFontSize") private var minFontSize = false
-    @AppStorage("settings.fontSize") private var fontSize = 9
-    @AppStorage("settings.pressTab") private var pressTab = false
-    @AppStorage("settings.developer") private var developer = false
-    @AppStorage("settings.hardwareAcceleration") private var hardware = true
-    @AppStorage("settings.encoding") private var encoding = "utf-8"
+private struct DeveloperSettings: View {
+    @AppStorage("settings.developer") private var showsMenu = false
 
     var body: some View {
         Form {
-            Section("Address bar") {
-                Toggle("Show full website address", isOn: $fullAddress)
-            }
-            Section("Accessibility") {
-                Toggle("Never use font sizes smaller than", isOn: $minFontSize)
-                Stepper("Minimum font size: \(fontSize) pt", value: $fontSize, in: 9...24)
-                    .disabled(!minFontSize)
-                Toggle("Press Tab to highlight each item on a webpage", isOn: $pressTab)
-            }
-            Section("Web content") {
-                Picker("Default encoding", selection: $encoding) {
-                    Text("Unicode (UTF-8)").tag("utf-8")
-                    Text("Western (ISO Latin 1)").tag("latin1")
-                    Text("Japanese (Shift JIS)").tag("sjis")
-                }
-                Toggle("Use hardware acceleration", isOn: $hardware)
-            }
             Section {
-                Toggle("Show features for web developers", isOn: $developer)
+                Toggle("Show Develop menu", isOn: $showsMenu)
             } footer: {
                 Text("Adds a Develop menu with demo windows and test pages.")
                     .foregroundStyle(.secondary)

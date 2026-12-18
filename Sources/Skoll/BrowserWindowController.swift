@@ -7,6 +7,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     let state: WindowState
     private let rootView = RootView()
     var panelDrawsFill: Bool { rootView.content.drawsFill }
+    var webHostCount: Int { rootView.content.hostCount }
     private var trafficLightGap: CGFloat?
     private var wasEditing = false
     private lazy var newTabRouter = NewTabRouter(controller: self)
@@ -28,7 +29,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     init(isPrivate: Bool = false) {
         state = WindowState(isPrivate: isPrivate)
         rootView.isPrivate = isPrivate
-        let window = NSWindow(
+        let window = BrowserWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -47,6 +48,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if window.frame.origin == .zero { window.center() }
         }
         window.contentView = rootView
+        window.pageArea = rootView.content
         window.tabbingMode = .disallowed
 
         super.init(window: window)
@@ -200,7 +202,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         wasEditing = state.editingTabID != nil
         // Move focus into the page only when the page itself changed or the URL field just closed,
         // so in-page URL changes never steal focus from a form the user is typing in.
-        if state.editingTabID == nil, changed || finishedEditing {
+        // A page in full screen is in a window of its own.
+        if state.editingTabID == nil, changed || finishedEditing, webView.window === window {
             window?.makeFirstResponder(webView)
         }
     }
@@ -261,6 +264,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    func windowWillMove(_ notification: Notification) { (window as? BrowserWindow)?.noteMove() }
     func windowDidResize(_ notification: Notification) { layoutTrafficLights() }
     func windowDidBecomeKey(_ notification: Notification) {
         layoutTrafficLights()
@@ -283,6 +287,38 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             state.tabs = []
             session.end()
         }
+    }
+}
+
+/// A window that isn't moved by dragging in its page. AppKit takes a click in the top 32 points, where
+/// a standard title bar would be, for one on the title bar whatever view is there, so dragging in a
+/// field at the top of a page (YouTube's search) moved the window.
+final class BrowserWindow: NSWindow {
+    weak var pageArea: NSView?
+
+    /// The window server can also move a window by itself, before the app gets the click. It only
+    /// leaves a window alone that isn't movable, so this one isn't while the pointer is up there.
+    var pointerOverPageTop = false {
+        didSet { if pointerOverPageTop != oldValue { isMovable = !pointerOverPageTop } }
+    }
+
+    /// Shouldn't happen: tells which way is left if the window is moved by its page after all.
+    fileprivate func noteMove() {
+        guard NSEvent.pressedMouseButtons & 1 == 1, let pageArea else { return }
+        let point = mouseLocationOutsideOfEventStream
+        guard pageArea.bounds.contains(pageArea.convert(point, from: nil)) else { return }
+        NSLog("Skoll: window moved by its page, %.0f points from the top, movable=%d key=%d overTop=%d by %@", frame.height - point.y,
+              isMovable ? 1 : 0, isKeyWindow ? 1 : 0, pointerOverPageTop ? 1 : 0,
+              Thread.callStackSymbols.prefix(16).joined(separator: " | "))
+    }
+    /// For the self-test: while set, drags are noted here instead of moving the window.
+    var dragLog: [String]?
+
+    override func performDrag(with event: NSEvent) {
+        let inPage = pageArea.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+        dragLog?.append(inPage ? "refused" : "moves")
+        guard !inPage, dragLog == nil else { return }
+        super.performDrag(with: event)
     }
 }
 

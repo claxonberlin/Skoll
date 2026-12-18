@@ -11,8 +11,16 @@ final class Tab: NSObject, Identifiable {
         didSet {
             // Going to or leaving one of Skoll's pages moves the tab in or out of their section.
             if InternalPage(url: oldValue) != internalPage { windowState?.arrangeSections() }
+            if url?.host() != oldValue?.host() { windowState?.updateLetter(of: self) }
         }
     }
+    /// Tells this tab from the window's others of the same site in a narrow sidebar (0 is A). Kept for
+    /// as long as the tab is on that site (see `WindowState.updateLetter`).
+    struct SiteLetter: Codable, Equatable {
+        var site: String
+        var index: Int
+    }
+    var siteLetter: SiteLetter?
     var isLoading = false
     var progress: Double = 0
     var canGoBack = false
@@ -344,6 +352,48 @@ final class Tab: NSObject, Identifiable {
     func toggleMute() { MediaBridge.send("mute()", to: self) }
     func previousTrack() { MediaBridge.send("previous()", to: self) }
     func nextTrack() { MediaBridge.send("next()", to: self) }
+    /// Sites whose player doesn't stay in full screen by itself (see `MediaBridge`), until Skoll quits.
+    private static var wholePageFullScreenHosts: Set<String> = []
+    /// Puts the video in full screen, or leaves it. A tab in the background comes forward first:
+    /// only a page that's in a window can go full screen.
+    func toggleFullScreen() {
+        guard let media, let webView else { return }
+        if media.isFullScreen { MediaBridge.send("fullScreen(false)", to: self); return }
+        windowState?.activate(self)
+        Task {
+            @MainActor func wait(_ seconds: Int = 0, milliseconds: Int = 0, until done: @MainActor () -> Bool) async -> Bool {
+                let deadline = ContinuousClock.now + .seconds(seconds) + .milliseconds(milliseconds)
+                while !done() {
+                    guard ContinuousClock.now < deadline else { return false }
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                return true
+            }
+            guard await wait(2, until: { webView.window != nil && !webView.isHiddenOrHasHiddenAncestor }) else { return }
+            let host = webView.url?.host()
+            let wholePage = host.map(Self.wholePageFullScreenHosts.contains) ?? false
+            /// False when the page dropped out again on the way in.
+            @MainActor func enter(wholePage: Bool) async -> Bool {
+                // The page itself learns a little later that it's showing (again), and is refused until then.
+                _ = try? await webView.callAsyncJavaScript("""
+                    const end = Date.now() + 5000;
+                    while (document.visibilityState !== "visible" && Date.now() < end) await new Promise((done) => setTimeout(done, 30));
+                    """, contentWorld: .defaultClient)
+                MediaBridge.send("fullScreen(true, \(wholePage))", to: self)
+                guard await wait(2, until: { webView.fullscreenState != .notInFullscreen }) else { return true }   // refused
+                _ = await wait(5, until: { [.inFullscreen, .notInFullscreen].contains(webView.fullscreenState) })
+                guard webView.fullscreenState == .inFullscreen else { return false }
+                // The player gets a moment to lay itself out.
+                return await !wait(milliseconds: 400, until: { webView.fullscreenState != .inFullscreen })
+            }
+            if await !enter(wholePage: wholePage), !wholePage {
+                if let host, !isPrivate { Self.wholePageFullScreenHosts.insert(host) }
+                _ = await wait(5, until: { webView.fullscreenState == .notInFullscreen })
+                _ = await enter(wholePage: true)
+            }
+            if webView.fullscreenState == .inFullscreen { MediaBridge.send("fillScreen()", to: self) }
+        }
+    }
     func seek(to fraction: Double) {
         let f = min(max(fraction, 0), 1)
         if var media, media.canSeek {
@@ -713,7 +763,12 @@ final class Tab: NSObject, Identifiable {
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
-        webView?.removeFromSuperview()
+        if let webView, webView.fullscreenState != .notInFullscreen {
+            // Out of full screen first, or its empty space stays behind. The page lives until then.
+            webView.closeAllMediaPresentations { webView.removeFromSuperview() }
+        } else {
+            webView?.removeFromSuperview()
+        }
         webView = nil
     }
 
@@ -973,6 +1028,12 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
             allowsInternalNavigation = false
             guard allowed else { decisionHandler(.cancel); return }
         }
+        // A link for another app (mailto:, zoommtg:, …), from the page or a frame in it.
+        if let url = action.request.url, ExternalApps.handles(url) {
+            decisionHandler(.cancel)
+            ExternalApps.open(url, for: action, in: webView)
+            return
+        }
         // Only connect over HTTPS: a page asked for over http is asked for over https instead.
         if action.targetFrame?.isMainFrame == true, let url = action.request.url,
            let secure = Self.httpsUpgrade(for: url, in: privateSession) {
@@ -1060,6 +1121,11 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        // A link for another app needs no tab.
+        if let url = navigationAction.request.url, ExternalApps.handles(url) {
+            ExternalApps.open(url, for: navigationAction, in: webView)
+            return nil
+        }
         guard let windowState else { return nil }
         let tab = windowState.newTab(configuration: configuration, from: self)
         // The page that opened it decides its data store, so it starts in the same container.

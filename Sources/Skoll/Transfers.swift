@@ -3,7 +3,28 @@ import WebKit
 
 // MARK: - Downloads
 
-/// One download, driven by WebKit's `WKDownload`. Files go to ~/Downloads; macOS quarantines
+/// Settings ▸ General ▸ Downloads: where files go, and whether to ask each time.
+enum DownloadSettings {
+    /// A folder's path; nothing stored means ~/Downloads.
+    static let folderKey = "settings.downloadsFolder"
+    static let askKey = "settings.askWhereToSave"
+
+    static var standardFolder: URL { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] }
+
+    /// The chosen folder, or ~/Downloads while that's gone (deleted, or on a disk that isn't connected).
+    static var folder: URL { folder(at: UserDefaults.standard.string(forKey: folderKey) ?? "") }
+
+    static func folder(at path: String) -> URL {
+        var isDirectory: ObjCBool = false
+        guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return standardFolder }
+        return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
+    static var asks: Bool { UserDefaults.standard.bool(forKey: askKey) }
+}
+
+/// One download, driven by WebKit's `WKDownload`. Files go where `DownloadSettings` says; macOS quarantines
 /// them because the app sets `LSFileQuarantineEnabled`.
 @Observable
 final class DownloadItem: NSObject, Identifiable {
@@ -108,9 +129,8 @@ final class DownloadItem: NSObject, Identifiable {
         NSWorkspace.shared.activateFileViewerSelecting([destination])
     }
 
-    /// ~/Downloads/name, or name (1), name (2)… if taken.
-    private static func uniqueDestination(for suggested: String) -> URL {
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    /// folder/name, or name (1), name (2)… if taken.
+    private static func uniqueDestination(for suggested: String, in folder: URL) -> URL {
         let clean = suggested.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         let base = (clean as NSString).deletingPathExtension, ext = (clean as NSString).pathExtension
         var candidate = folder.appending(path: clean.isEmpty ? "Download" : clean)
@@ -121,12 +141,36 @@ final class DownloadItem: NSObject, Identifiable {
         }
         return candidate
     }
+
+    /// Asks in a save panel on the tab's window. Nil when it's cancelled.
+    private func askForDestination(suggested: URL) async -> URL? {
+        let panel = NSSavePanel()
+        panel.directoryURL = suggested.deletingLastPathComponent()
+        panel.nameFieldStringValue = suggested.lastPathComponent
+        panel.canCreateDirectories = true
+        let window = Browser.shared.windowControllers.first { $0.state === tab?.windowState }?.window
+        let answer = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
+        // Its row's cancel button may have ended the download meanwhile.
+        guard answer == .OK, let url = panel.url, tab?.downloads.contains(where: { $0 === self }) == true else { return nil }
+        // The panel has asked about replacing; WebKit won't write over a file.
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }
 }
 
 extension DownloadItem: WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String) async -> URL? {
-        let url = Self.uniqueDestination(for: suggestedFilename)
+        // A resumed download stays in the folder it started in, without asking again.
+        let folder = destination?.deletingLastPathComponent() ?? DownloadSettings.folder
+        var url = Self.uniqueDestination(for: suggestedFilename, in: folder)
+        if destination == nil, DownloadSettings.asks {
+            guard let chosen = await askForDestination(suggested: url) else {
+                tab?.removeDownload(self)
+                return nil
+            }
+            url = chosen
+        }
         name = url.lastPathComponent
         destination = url
         if response.expectedContentLength > 0 { total = response.expectedContentLength }

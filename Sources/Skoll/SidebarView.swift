@@ -8,12 +8,21 @@ struct SidebarView: View {
     @AppStorage("settings.newTabAtTop") private var newTabAtTop = true
     /// The regular tabs' height, so the list (and New Tab under it) is no taller than they are.
     @State private var listHeight: CGFloat = 0
+    /// Where the current tab sits in the list, for the sticky effect.
+    @State private var currentRow: StickyRow?
 
     var body: some View {
         let hasPinned = state.tabs.contains(where: \.isPinned)
         let skollTabs = state.skollTabs
         // The ruler brings its own spacing; without it, the first row below keeps clear of the nav row.
         let firstRowInset: CGFloat = hasPinned ? 0 : 10
+        // The list runs to the window's edge; its last tab rests as far from it as from the sides.
+        let bottomInset: CGFloat = newTabAtTop ? Tokens.sidebarPadding : 0
+        let tabs = state.unpinnedTabs
+        let currentIndex = tabs.firstIndex { $0.id == state.activeTabID }
+        let before = Set(tabs.prefix(currentIndex ?? 0).map(\.id))
+        // Not the row of the tab that was current before, until the new one is measured.
+        let sticky = currentRow?.id == state.activeTabID && currentIndex != nil ? currentRow : nil
         VStack(spacing: 0) {
             NavRow()
                 .padding(.top, Tokens.contentInset)
@@ -51,8 +60,19 @@ struct SidebarView: View {
                 VStack(spacing: Tokens.tabSpacing) {
                     // The system's reordering (macOS 27), as in Finder's sidebar: the dragged row
                     // lifts with a soft shadow and the others slide out of its way.
-                    ForEach(state.unpinnedTabs) { tab in
+                    ForEach(tabs) { tab in
+                        let isCurrent = tab.id == state.activeTabID
+                        let isBefore = before.contains(tab.id)
                         TabRow(tab: tab)
+                            .scrollEdgeEffects(isCurrent ? .current : sticky == nil ? .plain : isBefore ? .before : .after,
+                                               currentHeight: sticky?.height ?? 0, bottomInset: bottomInset)
+                            // Outside the effects, so it's the row's own place, not where it sticks.
+                            .onGeometryChange(for: StickyRow?.self) { row in
+                                guard isCurrent else { return nil }
+                                let frame = row.frame(in: .named(StickyRow.listSpace))
+                                return StickyRow(id: tab.id, minY: frame.minY, height: frame.height)
+                            } action: { if let row = $0 { currentRow = row } }
+                            .zIndex(isCurrent ? 1 : 0)
                     }
                     .reorderable()
                 }
@@ -61,22 +81,22 @@ struct SidebarView: View {
                     lift.reset()
                 }
                 .padding(.top, newTabAtTop || !skollTabs.isEmpty ? 0 : firstRowInset)
+                .padding(.bottom, bottomInset)
+                .coordinateSpace(.named(StickyRow.listSpace))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize)
+            .modifier(ScrollEdgeFade(sticky: sticky, bottomInset: bottomInset))
             // At the bottom, New Tab follows the last tab until the list fills the sidebar.
             .frame(maxHeight: newTabAtTop ? .infinity : listHeight)
 
             if !newTabAtTop {
                 NewTabEntry()
                     .padding(.top, Tokens.tabSpacing)
+                    .padding(.bottom, Tokens.sidebarPadding)
                 Spacer(minLength: 0)
             }
-
-            // The bottom corner is kept free for extensions' icons, once they can be installed.
-            Color.clear.frame(height: Tokens.navRowHeight)
-                .padding(.bottom, Tokens.contentInset)
         }
         // Every row moves on one curve when the active tab changes (New Tab opening or closing).
         .animation(TabRow.switchAnimation, value: state.activeTabID)
@@ -89,6 +109,114 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
                 .allowsWindowActivationEvents(true)
+        }
+    }
+}
+
+/// The current tab's own place in the list. It sticks to the list's top or bottom edge instead of
+/// scrolling out of view; the other tabs go under it.
+private nonisolated struct StickyRow: Equatable {
+    static let listSpace = "tabList"
+    let id: Tab.ID
+    let minY: CGFloat
+    let height: CGFloat
+}
+
+/// Fades the tabs out where they scroll under what's above or below them, the current tab included
+/// while it sticks there; no fade at an end of the list. The system's scroll edge effect
+/// (`safeAreaBar`) isn't used: on macOS it draws a tinted box with a hard line, even in its soft
+/// style, which shows on the sidebar's gradients and colours.
+private struct ScrollEdgeFade: ViewModifier {
+    let sticky: StickyRow?
+    let bottomInset: CGFloat
+    private struct Metrics: Equatable { var top: CGFloat = 0, height: CGFloat = 0, content: CGFloat = 0 }
+    @State private var metrics = Metrics()
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Metrics.self) {
+                Metrics(top: $0.visibleRect.minY, height: $0.visibleRect.height, content: $0.contentSize.height)
+            } action: { _, new in metrics = new }
+            .mask { mask }
+    }
+
+    private var mask: some View {
+        // How far the list goes on past each edge, and the part there the sticking tab takes.
+        var above = metrics.top, below = metrics.content - metrics.top - metrics.height
+        var topCover: CGFloat = 0, bottomCover: CGFloat = 0
+        if let sticky {
+            let pastTop = metrics.top - sticky.minY
+            let pastBottom = sticky.minY + sticky.height + bottomInset - metrics.top - metrics.height
+            if pastTop > 0 {
+                (above, topCover) = (pastTop, sticky.height + Tokens.tabSpacing)
+            } else if pastBottom > 0 {
+                (below, bottomCover) = (pastBottom, sticky.height + Tokens.tabSpacing + bottomInset)
+            }
+        }
+        let fade = Tokens.scrollEdgeFade
+        return VStack(spacing: 0) {
+            Color.black.frame(height: topCover)
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: min(max(above, 0), fade))
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: min(max(below, 0), fade))
+            Color.black.frame(height: bottomCover)
+        }
+        // The current tab itself never fades, also just before it sticks.
+        .overlay(alignment: .top) {
+            if let sticky {
+                Color.black.frame(height: sticky.height).offset(y: sticky.minY - metrics.top)
+            }
+        }
+    }
+}
+
+/// A tab row's place relative to the current tab; plain when that isn't in the list.
+private nonisolated enum ScrollEdgePlace { case plain, current, before, after }
+
+private extension View {
+    /// The current tab sticks to the list's edges. Any other row blurs more the further it has
+    /// scrolled past an edge, or under the current tab sticking there, which also cuts it off (that
+    /// tab's platter is see-through in dark mode). A row taller than a plain tab (Rich Tabs) stays
+    /// sharp until only a tab's height of it is left.
+    func scrollEdgeEffects(_ place: ScrollEdgePlace, currentHeight: CGFloat, bottomInset: CGFloat) -> some View {
+        let full = Tokens.tabHeight, radius = Tokens.scrollEdgeBlur
+        // What the current tab takes up when it sticks. Rows after it only ever go under it at the
+        // top, rows before it at the bottom, so this needs no check for whether it sticks now.
+        let cover = currentHeight + Tokens.tabSpacing
+        let topCover = place == .after ? cover : 0
+        let bottomCover = place == .before ? cover + bottomInset : 0
+        let shadowRoom: CGFloat = 14
+        return visualEffect { content, row in
+            var blur: CGFloat = 0, offset: CGFloat = 0
+            if let list = row.bounds(of: .scrollView) {
+                if place == .current {
+                    offset = list.minY > 0 ? list.minY : min(list.maxY - bottomInset - row.size.height, 0)
+                } else {
+                    let visible = min(row.size.height - list.minY - topCover, list.maxY - bottomCover)
+                    blur = radius * min(max(1 - visible / full, 0), 1)
+                }
+            }
+            return content.blur(radius: blur).offset(y: offset)
+        }
+        .mask {
+            // As large as the row and its shadow, moved along to cut off what's under the current tab.
+            Color.black
+                .visualEffect { content, mask in
+                    var offset: CGFloat = 0
+                    if let list = mask.bounds(of: .scrollView) {
+                        if place == .after { offset = max(list.minY + topCover, 0) }
+                        if place == .before { offset = min(list.maxY - bottomCover - mask.size.height, 0) }
+                        // The sticking tab's mask goes along with it.
+                        if place == .current {
+                            let top = list.minY - shadowRoom, bottom = list.maxY - bottomInset - mask.size.height + shadowRoom
+                            offset = top > 0 ? top : min(bottom, 0)
+                        }
+                    }
+                    return content.offset(y: offset)
+                }
+                .padding(-shadowRoom)
         }
     }
 }
@@ -773,6 +901,14 @@ private struct ConnectionLock: View {
 private struct MediaRow: View {
     let tab: Tab
     let isActive: Bool
+    @State private var width: CGFloat = 0
+
+    /// The full screen button gives way when it would leave the scrubber too short to use.
+    private func hasRoomForFullScreen(_ media: MediaState) -> Bool {
+        let buttons = 3 + (media.canGoPrevious ? 1 : 0) + (media.canGoNext ? 1 : 0)
+        let rest = Tokens.tabHorizontalPadding * 2 + Tokens.faviconSize + 3 + 6 + 4
+        return width - rest - CGFloat(buttons) * Tokens.mediaButtonSize >= Tokens.scrubberMinWidth
+    }
 
     var body: some View {
         if let media = tab.media {
@@ -795,11 +931,19 @@ private struct MediaRow: View {
                 }
                 Spacer().frame(width: 6)
                 Scrubber(tab: tab, media: media)
+                if media.canFullScreen && hasRoomForFullScreen(media) {
+                    MediaButton(symbol: media.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                help: media.isFullScreen ? "Exit Full Screen" : "Full Screen") { tab.toggleFullScreen() }
+                        .padding(.leading, 4)
+                        .transition(.opacity)
+                }
             }
             .foregroundStyle(isActive ? .primary : .secondary)
             .padding(.horizontal, Tokens.tabHorizontalPadding)
             .animation(.snappy(duration: 0.2), value: media.canGoPrevious)
             .animation(.snappy(duration: 0.2), value: media.canGoNext)
+            .animation(.snappy(duration: 0.2), value: media.canFullScreen)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
     }
 }

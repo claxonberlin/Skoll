@@ -51,7 +51,7 @@ enum MainMenu {
         main.addSubmenu("Appearance") {
             // Follow the Mac, or always light or dark.
             $0.addItem(.sectionHeader(title: "Mode"))
-            for (title, value) in [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")] {
+            for (title, value) in Appearance.modes {
                 let item = target.item(title, "", #selector(MenuTarget.setAppearance(_:)))
                 item.representedObject = value
                 $0.addItem(item)
@@ -91,6 +91,9 @@ enum MainMenu {
             $0.delegate = SafetyMenu.shared
         }
 
+        // Extensions: the installed ones that aren't on the Safety page (rebuilt as it opens).
+        main.addSubmenu("Extensions") { $0.delegate = ExtensionsMenu.shared }
+
         main.addSubmenu("Window") {
             $0.addItem(target.item("New Window", "n", #selector(MenuTarget.newWindow)))
             $0.addItem(target.item("New Private Window", "N", #selector(MenuTarget.newPrivateWindow)))
@@ -105,7 +108,7 @@ enum MainMenu {
             NSApp.windowsMenu = $0
         }
 
-        // Develop: shown while Settings ▸ Advanced ▸ Show features for web developers is on.
+        // Develop: shown while Settings ▸ Developer ▸ Show Develop menu is on.
         let develop = main.addSubmenu("Develop") {
             $0.addItem(.sectionHeader(title: "Demo Windows"))
             for demo in DemoWindow.allCases {
@@ -221,6 +224,17 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         if state == nil { Browser.shared.openWindow() }
         state?.show(.safety, fragment: sender.representedObject as? String)
     }
+    /// The extension's own UI, in a small window.
+    @objc func showExtension(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        Extensions.shared.showPopupWindow(for: id)
+    }
+    /// One that's off: asks first.
+    @objc func turnOnExtension(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        InstalledExtensions.shared.askToTurnOn(id)
+    }
+    @objc func showExtensionSettings() { SettingsWindow.shared.show(.extensions) }
     @objc func selectPasswordManager(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         Browser.shared.providers.select(id, for: .passwords)
@@ -239,14 +253,12 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
 
     @objc func setAppearance(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(value, forKey: Appearance.key)
-        Appearance.apply()
+        Appearance.set(value)
     }
 
     @objc func setSidebarSize(_ sender: NSMenuItem) {
         guard let size = (sender.representedObject as? String).flatMap(SidebarSize.init(rawValue:)) else { return }
-        UserDefaults.standard.set(size.rawValue, forKey: SidebarSize.key)
-        for case let root as RootView in NSApp.windows.compactMap(\.contentView) { root.sidebarSize = size }
+        SidebarSize.set(size)
     }
 
     /// TestPages/, served on this Mac by TestPages/server.py.
@@ -404,10 +416,46 @@ final class SafetyMenu: NSObject, NSMenuDelegate {
     }
 }
 
-/// Appearance ▸ Mode: Skoll follows the Mac's appearance, or keeps to one.
+/// The Extensions menu: its Settings page, then every installed extension without a place on the Safety page, by name. One that's
+/// on opens its window; one that's off (its name ends in …) asks to be turned on. Settings turns them off.
+final class ExtensionsMenu: NSObject, NSMenuDelegate {
+    static let shared = ExtensionsMenu()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let installed = InstalledExtensions.shared
+        menu.removeAllItems()
+        menu.addItem(MenuTarget.shared.item("Settings…", "", #selector(MenuTarget.showExtensionSettings)))
+        menu.addItem(.separator())
+        for entry in installed.entries {
+            let isOn = installed.isOn(entry.id)
+            let item = MenuTarget.shared.item(isOn ? entry.name : "\(entry.name)…", "",
+                                              isOn ? #selector(MenuTarget.showExtension(_:)) : #selector(MenuTarget.turnOnExtension(_:)))
+            item.representedObject = entry.id
+            item.image = entry.icon(Tokens.Icon.medium)
+                ?? NSImage(systemSymbolName: ProviderKind.extensions.symbol, accessibilityDescription: nil)
+            // Nothing to show for an extension without a page of its own.
+            if isOn, Extensions.shared.popupURL(for: entry.id) == nil { item.action = nil }
+            menu.addItem(item)
+        }
+        if installed.entries.isEmpty {
+            let none = NSMenuItem(title: "No Extensions Installed", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+    }
+}
+
+/// Appearance ▸ Mode, also in Settings: Skoll follows the Mac's appearance, or keeps to one.
 enum Appearance {
     static let key = "settings.appearance"
+    static let modes = [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")]
     static var current: String { UserDefaults.standard.string(forKey: key) ?? "auto" }
+
+    static func set(_ mode: String) {
+        UserDefaults.standard.set(mode, forKey: key)
+        apply()
+    }
+
     /// Whether the whole app is dark now, by the Mac's appearance or the picked mode.
     static var isDark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 
@@ -420,13 +468,18 @@ enum Appearance {
     }
 }
 
-/// Appearance ▸ Sidebar: the sidebar's width in every window. Auto picks
+/// Appearance ▸ Sidebar, also in Settings: the sidebar's width in every window. Auto picks
 /// Small, Medium or Large by the window's width, and is the default.
 enum SidebarSize: String, CaseIterable {
     case auto, small, medium, large
     static let key = "settings.sidebarSize"
     static var current: SidebarSize {
         UserDefaults.standard.string(forKey: key).flatMap(SidebarSize.init(rawValue:)) ?? .auto
+    }
+
+    static func set(_ size: SidebarSize) {
+        UserDefaults.standard.set(size.rawValue, forKey: key)
+        for case let root as RootView in NSApp.windows.compactMap(\.contentView) { root.sidebarSize = size }
     }
 
     var title: String {

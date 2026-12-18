@@ -12,6 +12,9 @@ struct MediaState: Equatable {
     /// The site handles previous/next track itself (Media Session handlers).
     var canGoPrevious = false
     var canGoNext = false
+    /// A video the page lets go full screen, and whether it (or the page) is.
+    var canFullScreen = false
+    var isFullScreen = false
 
     var canSeek: Bool { duration > 0 }
 
@@ -152,6 +155,8 @@ enum MediaBridge {
             event: type,
             previous: skip.previoustrack,
             next: skip.nexttrack,
+            canFullScreen: canFullScreen(m),
+            fullScreen: !!document.fullscreenElement,
           });
         } catch (e) {}
       };
@@ -166,8 +171,42 @@ enum MediaBridge {
         if (m === current) post(e.type !== "timeupdate", e.type);
       };
 
+      // Not for sound alone, nor in a frame whose page doesn't allow it.
+      const canFullScreen = (m) =>
+        m instanceof HTMLVideoElement && m.videoWidth > 0 && m.isConnected && document.fullscreenEnabled;
+      document.addEventListener("fullscreenchange", () => post(true, "fullscreenchange"));
+
+      // The site's player around a video, so its own controls come along: the nearest element with
+      // controls in it that's no more than the video with a control bar, or with room beside it when
+      // it's centred in there (a wide player). The video itself when there's none.
+      const controls = "button, [role=button], [role=slider], input[type=range]";
+      const playerOf = (video) => {
+        const box = video.getBoundingClientRect();
+        const near = (a, b) => Math.abs(a - b) <= 2;
+        for (let el = video; (el = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host) && el !== document.body;) {
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height) continue;   // a wrapper around something positioned
+          const centred = near(r.left + r.right, box.left + box.right);
+          const fits = near(r.width, box.width) ? r.height <= box.height + 80
+            : centred && r.width > box.width && r.height <= box.height + 80;
+          if (!fits) break;
+          if (el.querySelector(controls)) return el;
+        }
+        return video;
+      };
+
+      // The video's own style and controls while `fillScreen` has changed them.
+      let unfilled = null;
+      document.addEventListener("fullscreenchange", () => {
+        if (document.fullscreenElement || !unfilled) return;
+        const { video, style, controls } = unfilled;
+        unfilled = null;
+        style === null ? video.removeAttribute("style") : video.setAttribute("style", style);
+        video.controls = controls;
+      });
+
       const types = ["play", "playing", "pause", "ended", "volumechange", "durationchange",
-                     "seeked", "loadedmetadata", "ratechange", "timeupdate"];
+                     "seeked", "loadedmetadata", "ratechange", "timeupdate", "resize"];
       for (const type of types) {
         document.addEventListener(type, onEvent, true);   // media events don't bubble; capture them
       }
@@ -185,10 +224,34 @@ enum MediaBridge {
       }, true);
 
       window.__skollMedia = {
+        refusal: null,   // why the last full screen request failed, for the self-test
         toggle() { if (current) current.paused ? current.play() : current.pause(); },
         mute() { if (current) current.muted = !current.muted; },
         previous() { document.dispatchEvent(new Event("skoll-ms-invoke-previoustrack")); },
         next() { document.dispatchEvent(new Event("skoll-ms-invoke-nexttrack")); },
+        // `wholePage`: for a site that moves its player about as the window grows, which ends the
+        // player's full screen; such sites lay themselves out for the whole page being in it.
+        fullScreen(on, wholePage) {
+          if (!on) { document.webkitCancelFullScreen ? document.webkitCancelFullScreen() : document.exitFullscreen(); return; }
+          if (!current || !canFullScreen(current)) return;
+          const player = wholePage ? document.documentElement : playerOf(current);
+          this.refusal = null;
+          player.requestFullscreen().catch((error) => { this.refusal = `${player.tagName}#${player.id}: ${error}`; });
+        },
+        // Once in full screen: if the player doesn't make its video fill the screen, the video is laid
+        // over it with the system's controls. (Asking for full screen again, for the video, gets
+        // WebKit stuck there.)
+        fillScreen() {
+          const el = document.fullscreenElement;
+          if (!el || !current || el === current || unfilled) return;
+          const r = current.getBoundingClientRect();
+          if (Math.max(r.width / innerWidth, r.height / innerHeight) >= 0.9) return;
+          unfilled = { video: current, style: current.getAttribute("style"), controls: current.controls };
+          const fill = { position: "fixed", inset: "0", width: "100vw", height: "100vh", "max-width": "none", "max-height": "none",
+                         margin: "0", transform: "none", "object-fit": "contain", background: "#000", "z-index": "2147483647" };
+          for (const [name, value] of Object.entries(fill)) current.style.setProperty(name, value, "important");
+          current.controls = true;
+        },
         seek(fraction) {
           if (current && Number.isFinite(current.duration)) current.currentTime = fraction * current.duration;
         },
@@ -224,7 +287,9 @@ private final class MediaMessageRouter: NSObject, WKScriptMessageHandler {
             rate: body["rate"] as? Double ?? 1,
             receivedAt: Date(),
             canGoPrevious: body["previous"] as? Bool ?? false,
-            canGoNext: body["next"] as? Bool ?? false
+            canGoNext: body["next"] as? Bool ?? false,
+            canFullScreen: body["canFullScreen"] as? Bool ?? false,
+            isFullScreen: body["fullScreen"] as? Bool ?? false
         )
     }
 }

@@ -29,6 +29,8 @@ enum Session {
         /// The container it was in, and its history in others (see `Containers`).
         var container: UUID?
         var trail: Tab.Trail?
+        /// Its letter among the window's tabs of the same site.
+        var letter: Tab.SiteLetter?
     }
 
     /// Off when windows were opened for testing (SKOLL_URLS / SKOLL_SELFTEST), so a test run never
@@ -67,6 +69,7 @@ enum Session {
                           favicon: saved.favicon.flatMap(NSImage.init(data:)),
                           container: saved.container, trail: saved.trail)
             tab.isPinned = saved.pinned ?? false
+            tab.siteLetter = saved.letter
             state.restore(tab)
             restored.append(tab)
         }
@@ -130,7 +133,8 @@ enum Session {
             guard let url = tab.webView?.url ?? tab.url else { return nil }
             return TabSnapshot(url: url, title: tab.title, history: tab.historyData, favicon: tab.faviconPNG,
                                pinned: tab.isPinned ? true : nil,
-                               container: tab.container, trail: tab.trail.isEmpty ? nil : tab.trail)
+                               container: tab.container, trail: tab.trail.isEmpty ? nil : tab.trail,
+                               letter: tab.siteLetter)
         }
         // Index among the saved tabs (blank tabs aren't saved).
         let saved = state.tabs.filter { ($0.webView?.url ?? $0.url) != nil }

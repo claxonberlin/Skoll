@@ -39,6 +39,9 @@ enum Tokens {
     static let tabHeight: CGFloat = 34
     static let tabRadius: CGFloat = 10
     static let tabSpacing: CGFloat = 2
+    /// Where tabs scroll under the sidebar's fixed rows: the fade's height and the most a tab blurs.
+    static let scrollEdgeFade: CGFloat = 28
+    static let scrollEdgeBlur: CGFloat = 6
     static let tabHorizontalPadding: CGFloat = 10
     static let faviconSize: CGFloat = 16
     static let tabTitleSize: CGFloat = 13
@@ -83,9 +86,8 @@ enum Tokens {
     static let mediaButtonSize: CGFloat = 22
     static let scrubberTrackHeight: CGFloat = 3
     static let scrubberHandleSize: CGFloat = 9
-
-    // Behavior
-    static let searchTemplate = "https://duckduckgo.com/?q=%s"
+    /// Any shorter and the full screen button next to it isn't shown.
+    static let scrubberMinWidth: CGFloat = 60
 
     /// Icon sizes: every SF Symbol is drawn at one of these (points here, pixels on Skoll's pages,
     /// where `sym()` in common.js has the same scale). No other sizes.

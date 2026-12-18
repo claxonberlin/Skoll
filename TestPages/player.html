@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Test video players</title>
+<style>
+  body { font: 15px -apple-system; margin: 40px; }
+  video { display: block; width: 480px; height: 270px; background: #000; }
+  .case { display: none; } .case:target { display: block; }
+  .wrap { width: 480px; background: #222; color: #fff; }
+  .bar { padding: 8px; }
+  .wrap.good:fullscreen { display: flex; flex-direction: column; }
+  .wrap.good:fullscreen video { width: 100%; flex: 1; min-height: 0; }
+  .wide { width: 800px; position: relative; background: #000; }
+  .wide video { margin: 0 auto; }
+  .wide:fullscreen video { width: 100%; height: 100%; }
+  .row { display: flex; } .side { width: 200px; background: #eee; }
+</style></head>
+<body><h1>Test video players</h1>
+<p>Play each video (quiet tone), then use the full screen button in its tab's media row. Expected result in brackets.</p>
+<p><a href="#plain">Video alone</a> (the video, system controls) · <a href="#good">Player with a bar</a> (the whole player) ·
+<a href="#wide">Wide player</a> (the whole player) · <a href="#fixed">Player that doesn't stretch</a> (the video, system controls) ·
+<a href="#row">Video beside a column</a> (the video) · <a href="#allowed">Frame, allowed</a> (the video) ·
+<a href="#refused">Frame, not allowed</a> (no button)</p>
+<div class="case" id="plain"><video controls loop src="sample.mp4"></video></div>
+<div class="case" id="good"><div class="wrap good" id="player-good"><video loop src="sample.mp4"></video><div class="bar"><button>The site's own control</button></div></div></div>
+<div class="case" id="wide"><div id="outer"><div class="wide" id="player-wide"><video loop src="sample.mp4"></video><button style="position: absolute; left: 8px; bottom: 8px">Control</button></div></div></div>
+<div class="case" id="fixed"><div class="wrap" id="player-fixed"><video loop src="sample.mp4"></video><div class="bar"><button>Stays 480 wide</button></div></div></div>
+<div class="case" id="row"><div class="row" id="row-all"><video loop src="sample.mp4"></video><div class="side"><button>Not part of the player</button></div></div></div>
+<div class="case" id="allowed"></div><div class="case" id="refused"></div>
+<script>
+  // Only the chosen case stays, so the first video on the page is the one being tested.
+  const show = () => {
+    const id = location.hash.slice(1);
+    if (id === "allowed" || id === "refused") {
+      const frame = document.createElement("iframe");
+      frame.id = "player"; frame.width = 520; frame.height = 300; frame.src = "player-frame.html";
+      frame.allow = id === "allowed" ? "fullscreen; autoplay" : "fullscreen 'none'; autoplay";
+      document.getElementById(id).append(frame);
+    }
+    if (id) for (const other of document.querySelectorAll(".case")) if (other.id !== id) other.remove();
+  };
+  show();
+  addEventListener("hashchange", () => location.reload());
+</script></body></html>

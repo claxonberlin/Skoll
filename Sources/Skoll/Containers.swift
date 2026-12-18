@@ -15,36 +15,60 @@ struct SiteContainer: Codable, Identifiable, Equatable {
     /// What belongs here: "youtube.com" (subdomains included), "google.com/maps" (with a path), or
     /// "google.*" (under any country's ending). The most specific one wins.
     var sites: [String]
-    /// One of the Google containers, which have a switch of their own.
-    var isGoogle = false
+
+    /// Containers Skoll comes with, one set per company, each with a switch of its own.
+    enum Group: String, CaseIterable {
+        case google, meta
+    }
+    /// Which set it's from (they have fixed ids), or nil for one the user made.
+    @MainActor var group: Group? { Group.allCases.first { Containers.presets($0).contains { $0.id == id } } }
 }
 
 @MainActor
 enum Containers {
-    static let googleKey = "settings.isolateGoogle"
     private static let listKey = "containers.list"
+    /// Set once the saved list has had the Meta containers: it may be from before they existed, and
+    /// ones removed since mustn't come back.
+    private static let hasMetaKey = "containers.hasMeta"
 
     // MARK: The list
 
-    private static func preset(_ number: Int, _ name: String, _ sites: [String]) -> SiteContainer {
-        SiteContainer(id: UUID(uuidString: "5C0115E0-0000-4000-8000-00000000000\(number)")!, name: name, sites: sites, isGoogle: true)
+    private static func preset(_ number: String, _ name: String, _ sites: [String]) -> SiteContainer {
+        SiteContainer(id: UUID(uuidString: "5C0115E0-0000-4000-8000-0000000000\(number)")!, name: name, sites: sites)
     }
 
     static let googlePresets: [SiteContainer] = [
-        preset(1, "Gmail", ["mail.google.com", "gmail.com"]),
-        preset(2, "YouTube", ["youtube.com", "youtu.be", "youtubekids.com", "youtube-nocookie.com"]),
-        preset(3, "Google Search", ["www.google.*"]),
-        preset(4, "Google Maps", ["maps.google.*", "www.google.*/maps", "maps.app.goo.gl"]),
+        preset("01", "Gmail", ["mail.google.com", "gmail.com"]),
+        preset("02", "YouTube", ["youtube.com", "youtu.be", "youtubekids.com", "youtube-nocookie.com"]),
+        preset("03", "Google Search", ["www.google.*"]),
+        preset("04", "Google Maps", ["maps.google.*", "www.google.*/maps", "maps.app.goo.gl"]),
         // Forms, Sheets and Slides live on docs.google.com and open each other's files.
-        preset(5, "Google Docs", ["docs.google.com", "drive.google.com", "sheets.google.com", "slides.google.com", "forms.google.com", "forms.gle"]),
+        preset("05", "Google Docs", ["docs.google.com", "drive.google.com", "sheets.google.com", "slides.google.com", "forms.google.com", "forms.gle"]),
         // Calendar, Photos, Meet…
-        preset(6, "Other Google", ["google.*"]),
+        preset("06", "Other Google", ["google.*"]),
     ]
+
+    static let metaPresets: [SiteContainer] = [
+        // Messenger runs on your Facebook account, and Threads on your Instagram one.
+        preset("11", "Facebook", ["facebook.com", "fb.com", "fb.me", "fb.watch", "messenger.com", "m.me"]),
+        preset("12", "Instagram", ["instagram.com", "instagr.am", "ig.me", "threads.com", "threads.net"]),
+        preset("13", "WhatsApp", ["whatsapp.com", "wa.me"]),
+        // Meta AI, Quest…
+        preset("14", "Other Meta", ["meta.com", "meta.ai", "oculus.com"]),
+    ]
+
+    static func presets(_ group: SiteContainer.Group) -> [SiteContainer] {
+        switch group {
+        case .google: googlePresets
+        case .meta: metaPresets
+        }
+    }
 
     private(set) static var all: [SiteContainer] = loadList() {
         didSet {
             guard testList == nil, let data = try? JSONEncoder().encode(all) else { return }
             UserDefaults.standard.set(data, forKey: listKey)
+            UserDefaults.standard.set(true, forKey: hasMetaKey)
         }
     }
 
@@ -61,14 +85,16 @@ enum Containers {
     private static func loadList() -> [SiteContainer] {
         if let testList { return testList }
         guard let data = UserDefaults.standard.data(forKey: listKey),
-              let saved = try? JSONDecoder().decode([SiteContainer].self, from: data) else { return googlePresets }
-        return saved
+              let saved = try? JSONDecoder().decode([SiteContainer].self, from: data) else { return googlePresets + metaPresets }
+        return UserDefaults.standard.bool(forKey: hasMetaKey) ? saved : saved + metaPresets
     }
 
-    static var isolatesGoogle: Bool { UserDefaults.standard.object(forKey: googleKey) as? Bool ?? true }
+    /// settings.isolateGoogle, settings.isolateMeta
+    private static func key(_ group: SiteContainer.Group) -> String { "settings.isolate\(group.rawValue.capitalized)" }
+    static func isolates(_ group: SiteContainer.Group) -> Bool { UserDefaults.standard.object(forKey: key(group)) as? Bool ?? true }
 
-    /// The containers in use: the Google ones only while their switch is on.
-    static var active: [SiteContainer] { isolatesGoogle ? all : all.filter { !$0.isGoogle } }
+    /// The containers in use: Google's and Meta's only while their switch is on.
+    static var active: [SiteContainer] { all.filter { $0.group.map(isolates) ?? true } }
 
     static func container(_ id: UUID?) -> SiteContainer? {
         guard let id else { return nil }
@@ -102,13 +128,31 @@ enum Containers {
     /// companies' own sign-in pages too).
     private static let signInSites = ["accounts.google.*", "accounts.youtube.com", "consent.google.*", "consent.youtube.com",
                                       "www.google.*/accounts", "www.google.*/a"]
+    /// Meta's login for other websites ("Log in with Facebook") is on the same domain as the site
+    /// itself: only these addresses start one. What follows stays with it (see `destination`).
+    private static func isMetaSignIn(_ url: URL) -> Bool {
+        if matches(["instagram.com/oauth", "threads.com/oauth", "threads.net/oauth"], url) { return true }
+        guard matches(["facebook.com"], url) else { return false }
+        var path = url.path(percentEncoded: false).split(separator: "/")
+        // /v19.0/dialog/oauth
+        if let first = path.first, first.hasPrefix("v"), first.dropFirst().first?.isNumber == true { path.removeFirst() }
+        if path.first == "dialog" || path.first == "oidc" { return true }
+        // The login page, on its way to one of those.
+        guard path.first == "login.php" || path.first == "login",
+              let next = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "next" })?.value
+        else { return false }
+        return URL(string: next).map { $0.path(percentEncoded: false).hasPrefix("/login") ? false : isMetaSignIn($0) } ?? false
+    }
+
+    private static func isSignIn(_ url: URL) -> Bool { matches(signInSites, url) || isMetaSignIn(url) }
+
     /// Likewise when asked for from inside a container: the account's settings, and the servers that
     /// hand out attachments and files to whoever is logged in.
     private static let companionSites = ["myaccount.google.com", "googleusercontent.com", "usercontent.google.com"]
 
     /// The container an address belongs in by itself.
     static func match(_ url: URL) -> SiteContainer? {
-        guard isWeb(url), !matches(signInSites, url) else { return nil }
+        guard isWeb(url), !isSignIn(url) else { return nil }
         var best: (score: Int, container: SiteContainer)?
         for container in active {
             guard let score = container.sites.compactMap({ specificity($0, url) }).max(), score > best?.score ?? -1 else { continue }
@@ -127,12 +171,17 @@ enum Containers {
         case "file", InternalPage.scheme: return nil
         default: return current   // about:blank, blob:, data:… belong to the page that made them
         }
-        if matches(signInSites, url) { return current }
+        if isSignIn(url) { return current }
         if current != nil, matches(companionSites, url) { return current }
-        if let match = match(url) { return match.id }
+        if let match = match(url) {
+            // The later steps of such a login (password, code, consent): a page of Meta's that's outside
+            // its own container is only there for that.
+            if match.group == .meta, match.id != current, let from, isMetaSignIn(from) || Self.match(from)?.id == match.id { return current }
+            return match.id
+        }
         // Any other website leaves the container, except midway through signing in: a company's
         // login page that Google sent us to has to hand its answer back in here.
-        if current != nil, !explicit, let from, isWeb(from), match(from) == nil { return current }
+        if current != nil, !explicit, let from, isWeb(from), match(from)?.id != current { return current }
         return nil
     }
 
@@ -192,7 +241,7 @@ enum Containers {
     private static let everything = WKWebsiteDataStore.allWebsiteDataTypes()
 
     /// What websites that now have a container left in the default store: from before they had one, or
-    /// from "Sign in with Google" on other websites.
+    /// from "Sign in with Google" or "Log in with Facebook" on other websites.
     private static func leftovers() async -> [WKWebsiteDataRecord] {
         await Browser.shared.dataStore.dataRecords(ofTypes: everything).filter { record in
             // Records go by registrable domain: google.com covers every Google container.
@@ -216,12 +265,17 @@ enum Containers {
             guard let id = (args["id"] as? String).flatMap(UUID.init) else { throw PageCommands.Failure(description: "Missing id") }
             return id
         }
+        func group() throws -> SiteContainer.Group {
+            guard let group = (args["group"] as? String).flatMap(SiteContainer.Group.init) else { throw PageCommands.Failure(description: "Unknown group") }
+            return group
+        }
         switch command {
         case "containers.get":
             return PageCommands.json([
-                "google": isolatesGoogle,
-                "edited": all.filter(\.isGoogle) != googlePresets,
-                "containers": all.map { ["id": $0.id.uuidString, "name": $0.name, "sites": $0.sites, "google": $0.isGoogle] as [String: Any] },
+                "groups": SiteContainer.Group.allCases.map { group in
+                    ["id": group.rawValue, "on": isolates(group), "edited": all.filter { $0.group == group } != presets(group)] as [String: Any]
+                },
+                "containers": all.map { ["id": $0.id.uuidString, "name": $0.name, "sites": $0.sites, "group": $0.group?.rawValue ?? ""] as [String: Any] },
             ])
 
         case "containers.outside":
@@ -231,8 +285,8 @@ enum Containers {
             await Browser.shared.dataStore.removeData(ofTypes: everything, for: leftovers())
             return "true"
 
-        case "containers.isolateGoogle":
-            UserDefaults.standard.set(args["value"] as? Bool ?? true, forKey: googleKey)
+        case "containers.isolate":
+            UserDefaults.standard.set(args["value"] as? Bool ?? true, forKey: key(try group()))
             return "true"
 
         case "containers.save":
@@ -267,8 +321,10 @@ enum Containers {
             all.removeAll { $0.id == id }
             return "true"
 
-        case "containers.resetGoogle":
-            all = googlePresets + all.filter { !$0.isGoogle }
+        case "containers.reset":
+            let group = try group()
+            all = SiteContainer.Group.allCases.flatMap { other in other == group ? presets(other) : all.filter { $0.group == other } }
+                + all.filter { $0.group == nil }
             return "true"
 
         default:

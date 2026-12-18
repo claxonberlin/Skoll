@@ -61,15 +61,26 @@ final class WindowState: NSObject {
     }
 
     /// A narrow tab's label: its site's name, and when the window has more than one tab of that
-    /// site, a letter by their order in the tab list ("Google Mail A", "Google Mail B").
+    /// site, the tab's letter ("Google Mail A", "Google Mail B").
     func siteLabel(for tab: Tab) -> String? {
         guard let name = tab.siteName else { return nil }
         guard tab.internalPage == nil else { return name }
-        let same = tabs.filter { $0.internalPage == nil && $0.siteName == name }
-        guard same.count > 1, let index = same.firstIndex(where: { $0 === tab }) else { return name }
+        guard let index = tab.siteLetter?.index,
+              tabs.contains(where: { $0 !== tab && $0.siteLetter?.site == name }) else { return name }
         let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         return "\(name) \(index < letters.count ? String(letters[index]) : String(index + 1))"
     }
+
+    /// Gives a tab that's new, or went to another site, the first letter no other tab of that site has.
+    /// A tab keeps its letter otherwise, wherever it moves and whichever others open or close.
+    func updateLetter(of tab: Tab) {
+        guard tab.internalPage == nil, let name = tab.siteName else { tab.siteLetter = nil; return }
+        let taken = Set(tabs.compactMap { $0 !== tab && $0.siteLetter?.site == name ? $0.siteLetter?.index : nil })
+        if let letter = tab.siteLetter, letter.site == name, !taken.contains(letter.index) { return }
+        let free = (0...taken.count).first { !taken.contains($0) } ?? taken.count
+        tab.siteLetter = Tab.SiteLetter(site: name, index: free)
+    }
+
     private var pinnedCount: Int { tabs.lazy.filter(\.isPinned).count }
     /// Where the regular tabs start in `tabs`.
     private var regularStart: Int { tabs.lazy.filter { $0.isPinned || $0.isSkollPage }.count }
@@ -114,6 +125,7 @@ final class WindowState: NSObject {
     private func insert(_ tab: Tab, at index: Int) {
         tab.windowState = self
         tabs.insert(tab, at: index)
+        updateLetter(of: tab)
         arrangeSections()
         Extensions.shared.tabOpened(tab)
         Session.scheduleSave()
@@ -227,16 +239,18 @@ final class WindowState: NSObject {
         guard let url = tab.webView?.url ?? tab.url, let undo = controller?.window?.undoManager else { return }
         if let webView = tab.webView, webView.backForwardList.currentItem == nil { return }
         let title = tab.title, history = tab.historyData, favicon = tab.favicon, pinned = tab.isPinned
-        let container = tab.container, trail = tab.trail
+        let container = tab.container, trail = tab.trail, letter = tab.siteLetter
         undo.registerUndo(withTarget: self) { state in
             MainActor.assumeIsolated {
                 let restored = Tab(restoring: url, title: title, history: history, favicon: favicon, container: container, trail: trail)
                 restored.isPinned = pinned
+                restored.siteLetter = letter
                 restored.windowState = state
                 // Pinned tabs stay among the pinned ones, regular tabs among the regular ones.
                 let pinnedCount = state.pinnedCount
                 let at = pinned ? min(index, pinnedCount) : min(max(index, pinnedCount), state.tabs.count)
                 state.tabs.insert(restored, at: at)
+                state.updateLetter(of: restored)  // its old letter, unless that's taken by now
                 state.arrangeSections()
                 Extensions.shared.tabOpened(restored)
                 Session.scheduleSave()
@@ -405,6 +419,6 @@ enum URLResolver {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=#?")
         let query = input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input
-        return URL(string: Tokens.searchTemplate.replacingOccurrences(of: "%s", with: query))
+        return URL(string: SearchEngine.current.address + query)
     }
 }

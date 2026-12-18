@@ -27,6 +27,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
 
     /// The small windows extensions have open, such as Bitwarden's passkey picker.
     private var extensionWindows: [ExtensionWindow] = []
+    /// The windows opened from the Extensions menu, by extension id. They stand in for a toolbar popup,
+    /// so the extensions don't see them: "the current tab" stays the browser's.
+    private var popupWindows: [String: ExtensionWindow] = [:]
 
     override init() {
         let configuration = WKWebExtensionController.Configuration.default()
@@ -78,17 +81,10 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                 if !providers.isActive(id) { setEnabled(id, false) }
             }
         }
-        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        let folders = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            let resolved = folder.resolvingSymlinksInPath()
-            guard FileManager.default.fileExists(atPath: resolved.appending(path: "manifest.json").path) else { continue }
-            let id = folder.lastPathComponent.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
-            _ = await load(id: id) { try await WKWebExtension(resourceBaseURL: resolved) }
-        }
+        await InstalledExtensions.shared.start()
     }
 
-    /// Safari web extensions of installed apps: id → the app extension's bundle.
+    /// The Safety page's blockers, from their installed apps: id → the app extension's bundle.
     static let appExtensions: [(String, String)] = [
         ("ublock", "/Applications/uBlock Origin Lite.app/Contents/PlugIns/uBlock Origin Lite Extension.appex"),
     ]
@@ -151,6 +147,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         guard let context = contexts[id], context.isLoaded != active else { return }
         do {
             if !active { for window in extensionWindows where window.context === context { window.close() } }
+            if !active { popupWindows[id]?.close() }
             if active { try controller.load(context) } else { try controller.unload(context) }
             // A panel of an unloaded extension is dead: it's made again when the extension is back.
             if !active { for key in panels.keys { panels[key]?.removeValue(forKey: id)?.removeFromSuperview() } }
@@ -158,6 +155,45 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         } catch {
             Self.log("Turning \(id) \(active ? "on" : "off") failed: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: The Extensions menu
+
+    /// The extensions on the Safety page, by id. `InstalledExtensions` has all the others.
+    static let safetyIDs = Set((ProviderKind.adBlocker.catalog + ProviderKind.passwords.catalog).map(\.id))
+
+    func load(_ entry: InstalledExtensions.Entry) async -> Bool {
+        if contexts[entry.id] != nil { return true }
+        return await load(id: entry.id) { entry.webExtension } != nil
+    }
+
+    /// Stops the extension and lets go of it; its storage stays for when it's turned on again.
+    func unload(_ id: String) {
+        setEnabled(id, false)
+        contexts[id] = nil
+    }
+
+    /// What an extension shows in its window: its toolbar popup, or its options page without one.
+    func popupURL(for id: String) -> URL? { contexts[id].flatMap(popupURL) }
+
+    private func popupURL(for context: WKWebExtensionContext) -> URL? {
+        let manifest = context.webExtension.manifest
+        let action = (manifest["action"] ?? manifest["browser_action"] ?? manifest["page_action"]) as? [String: Any]
+        if let popup = action?["default_popup"] as? String, !popup.isEmpty,
+           let url = URL(string: popup, relativeTo: context.baseURL) { return url.absoluteURL }
+        return context.optionsPageURL
+    }
+
+    /// Opens the extension's own UI in a small window, or brings that window forward.
+    func showPopupWindow(for id: String) {
+        if let open = popupWindows[id] { return open.show(focused: true) }
+        guard let context = contexts[id], context.isLoaded, let url = popupURL(for: context),
+              let pages = context.webViewConfiguration else { return }
+        let window = ExtensionWindow(context: context, configuration: pages, url: url, frame: .null,
+                                     over: Browser.shared.keyWindowController?.window, isPopup: true)
+        popupWindows[id] = window
+        window.onClose = { [weak self] _ in self?.popupWindows[id] = nil }
+        window.show(focused: true)
     }
 
     /// Bitwarden has no popup in Skoll: wherever it would open one, the Safety page opens on it.
@@ -338,13 +374,15 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         completionHandler(matchPatterns, nil)
     }
 
-    /// The toolbar popup: Skoll shows the extension's UI on the Passwords page instead.
+    /// The toolbar popup: the Safety page for what's on it, a small window for the other extensions.
     func webExtensionController(_ controller: WKWebExtensionController,
                                 presentActionPopup action: WKWebExtension.Action,
                                 for context: WKWebExtensionContext,
                                 completionHandler: @escaping ((any Error)?) -> Void) {
         action.closePopup()
-        if context === bitwarden { showPasswordsPage() } else { showContentBlockingPage() }
+        if context === bitwarden { showPasswordsPage() }
+        else if let id = contexts.first(where: { $0.value === context })?.key, !Self.safetyIDs.contains(id) { showPopupWindow(for: id) }
+        else { showContentBlockingPage() }
         completionHandler(nil)
     }
 
@@ -354,6 +392,11 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, sendMessage message: Any,
                                 toApplicationWithIdentifier applicationIdentifier: String?,
                                 for extensionContext: WKWebExtensionContext) async throws -> Any? {
+        // Other extensions' apps can't be reached, and these commands (the clipboard) aren't for them.
+        guard extensionContext === bitwarden else {
+            Self.log("Native message refused: \(extensionContext.webExtension.displayName ?? "?")")
+            throw CocoaError(.featureUnsupported)
+        }
         let body = message as? [String: Any] ?? [:]
         let command = body["command"] as? String ?? ""
         switch command {

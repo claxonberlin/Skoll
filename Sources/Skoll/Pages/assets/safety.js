@@ -266,7 +266,12 @@ function bindSwitches(el) {
 // --- Containers -----------------------------------------------------------------------------------
 
 let openBox = null; // the unfolded container's id, or "new"
-const activeContainers = () => S.containers.containers.filter((c) => S.containers.google || !c.google);
+const GROUPS = {
+  google: { name: "Google", label: "Isolate Google services", detail: "Gmail, YouTube, Search, Maps and Docs each get a container" },
+  meta: { name: "Meta", label: "Isolate Meta services", detail: "Facebook, Instagram and WhatsApp each get a container" },
+};
+const groupOn = (id) => S.containers.groups.find((g) => g.id === id)?.on;
+const activeContainers = () => S.containers.containers.filter((c) => !c.group || groupOn(c.group));
 /** A website to take the container's icon from: mail.google.com, or google.com for "www.google.*". */
 const iconHost = (c) => (c.sites[0] || "").split("/")[0].replace(/\.\*$/, ".com");
 
@@ -287,8 +292,8 @@ function renderContainers(el) {
     <header><h2>Containers</h2><p>Websites in a container keep their cookies, storage and cache to themselves. They can’t see that you’re logged in anywhere else, and you log in once per container.</p>
       <p>A website still knows you while you’re logged in to it, and using one account in several containers links them. Containers don’t hide your IP address.</p></header>
     <section><div class="setting-list">
-      <label class="setting"><span class="meta"><span>Isolate Google services</span><span class="detail">Gmail, YouTube, Search, Maps and Docs each get a container</span></span>
-        <span class="toggle"><input type="checkbox" id="isolate-google" ${S.containers.google ? "checked" : ""}><i></i></span></label>
+      ${S.containers.groups.map((g) => `<label class="setting"><span class="meta"><span>${GROUPS[g.id].label}</span><span class="detail">${GROUPS[g.id].detail}</span></span>
+        <span class="toggle"><input type="checkbox" data-isolate="${g.id}" ${g.on ? "checked" : ""}><i></i></span></label>`).join("")}
       <div id="outside"></div>
     </div></section>
     <section>
@@ -303,7 +308,7 @@ function renderContainers(el) {
         </div>`).join("") || `<div class="site-empty">No containers</div>`}</div>
       <p class="list-note">“example.com” includes its subdomains, “example.com/shop” is only that part, and “example.*” is every country’s version. Signing in to other websites with an account from a container of your own may not work.</p>
       <div class="box-foot"><button class="btn" id="add-box" ${openBox === "new" ? "disabled" : ""}>${sym("plus", 12)} Add Container</button>
-        ${S.containers.edited && S.containers.google ? `<button class="btn" id="reset-google">Restore Google Defaults</button>` : ""}</div>
+        ${S.containers.groups.filter((g) => g.on && g.edited).map((g) => `<button class="btn" data-reset="${g.id}">Restore ${GROUPS[g.id].name} Defaults</button>`).join("")}</div>
     </section>
   </div>`;
   renderOutside();
@@ -314,9 +319,8 @@ function renderContainers(el) {
     await renderMain();
     if (message) toast(message, "shippingbox.fill");
   };
-  $("#isolate-google", el).onchange = async (e) => {
-    const on = e.target.checked;
-    await call("containers.isolateGoogle", { value: on });
+  for (const input of $$("[data-isolate]", el)) input.onchange = async () => {
+    await call("containers.isolate", { group: input.dataset.isolate, value: input.checked });
     openBox = null;
     await changed("Open tabs follow when you reload them");
   };
@@ -326,8 +330,12 @@ function renderContainers(el) {
     renderContainers(el);
   };
   $("#add-box", el).onclick = () => { openBox = "new"; renderContainers(el); $("[name=name]", el).focus(); };
-  const reset = $("#reset-google", el);
-  if (reset) reset.onclick = async () => { await call("containers.resetGoogle"); openBox = null; await changed("Google containers restored"); };
+  for (const b of $$("[data-reset]", el)) b.onclick = async () => {
+    const group = b.dataset.reset;
+    await call("containers.reset", { group });
+    openBox = null;
+    await changed(`${GROUPS[group].name} containers restored`);
+  };
 
   const edit = $("[data-box-edit]", el);
   if (!edit) return;
@@ -368,7 +376,7 @@ function renderOutside() {
   const names = S.outside || [];
   el.className = names.length ? "setting" : "";
   el.innerHTML = names.length ? `<span class="meta"><span>${esc(names.slice(0, 2).join(", "))}${names.length > 2 ? ` and ${names.length - 2} more` : ""} also ${names.length === 1 ? "has" : "have"} data outside containers</span>
-    <span class="detail">From before, or from signing in to another website with Google</span></span><button class="btn small" id="clear-outside">Delete…</button>` : "";
+    <span class="detail">From before, or from signing in to another website with Google or Facebook</span></span><button class="btn small" id="clear-outside">Delete…</button>` : "";
   const button = $("#clear-outside", el);
   if (button) button.onclick = async () => {
     const { ok } = await confirmDialog("Delete the data outside containers?", `Cookies, storage and cache of ${names.join(", ")} outside containers are deleted. Containers keep theirs.`, "Delete");
