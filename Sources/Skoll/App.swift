@@ -117,6 +117,9 @@ final class Browser {
         config.upgradeKnownHostsToHTTPS = true
         config.applicationNameForUserAgent = userAgentSuffix
         config.preferences.isElementFullscreenEnabled = true
+        // Background tabs aren't in the window, and WebKit stops such pages within seconds by default:
+        // no new messages, counts or notifications until the tab is looked at. Throttled, they keep going.
+        config.preferences.inactiveSchedulingPolicy = .throttle
         config.preferences.isFraudulentWebsiteWarningEnabled = Privacy.isOn(Privacy.fraudWarning)
         if ProcessInfo.processInfo.environment["SKOLL_SELFTEST"] != nil { SelfTest.installErrorLog(in: config.userContentController) }
         return config

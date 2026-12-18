@@ -299,14 +299,18 @@ enum NotificationBridge {
         static get permission() { return permission; }
 
         static requestPermission(callback) {
+          // The callback runs before the promise resolves, as the standard says: sites that use both
+          // (Discourse) look at what the callback did as soon as the promise is done.
           const finish = (value) => {
-            if (typeof callback === "function") setTimeout(() => callback(value), 0);
+            if (typeof callback === "function") {
+              try { callback(value); } catch (e) { setTimeout(() => { throw e; }); }
+            }
             return value;
           };
-          if (permission !== "default") return Promise.resolve(finish(permission));
+          if (permission !== "default") return Promise.resolve(permission).then(finish);
           // As in Safari: only a click or key press in the page can ask.
           if (navigator.userActivation && !navigator.userActivation.isActive) {
-            return Promise.resolve(finish(permission));
+            return Promise.resolve(permission).then(finish);
           }
           if (!pending) {
             pending = post({ type: "request" }).then(
