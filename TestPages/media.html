@@ -36,5 +36,13 @@ document.getElementById('stream').onclick = () => {
   const a = new Audio(); a.srcObject = dest.stream; a.play().then(() => log('MediaStream audio playing'));
   playing.push(a);
 };
+// For the self-test, in a frame: plays, and tells the page around it how that went.
+addEventListener('message', (e) => {
+  if (e.data !== 'play') return;
+  const a = new Audio(tone(60, 330));
+  a.volume = 0.05;
+  playing.push(a);
+  a.play().then(() => 'playing', (error) => String(error)).then((m) => e.source.postMessage(m, '*'));
+});
 document.getElementById('stop').onclick = () => { playing.splice(0).forEach(a => { a.pause(); a.srcObject = null; }); log('stopped'); };
 </script></body></html>

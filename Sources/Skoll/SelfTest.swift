@@ -95,6 +95,7 @@ enum SelfTest {
         if env["SKOLL_APPEARANCE_SELFTEST"] != nil { report["appearance"] = await checkAppearance(in: controller) }
         if env["SKOLL_TITLEBAR_SELFTEST"] != nil { report["titlebar"] = await checkTitlebar(in: controller) }
         if env["SKOLL_FULLSCREEN_SELFTEST"] != nil { report["fullscreen"] = await checkFullScreen(in: controller) }
+        if let sites = env["SKOLL_MEDIA_SELFTEST"] { report["media"] = await checkMediaStops(in: controller, sites: sites.split(separator: ",").compactMap { URL(string: String($0)) }.filter { $0.scheme != nil }) }
         if env["SKOLL_EXTENSIONS_SELFTEST"] != nil { report["extensionsMenu"] = await checkExtensionsMenu() }
         report["undoCloseTab"] = await checkUndoClose(in: controller)
         report["tabViews"] = state.tabs.map { tab -> String in
@@ -733,6 +734,80 @@ enum SelfTest {
         await until { fullScreenWindows() == 0 }
         steps.append("closed in full screen: windows \(open) -> \(fullScreenWindows()) hosts=\(controller.webHostCount)")
         return ["steps": steps]
+    }
+
+    /// The media row follows sound that stops, however the page does it. Needs the test server.
+    /// `sites`: real pages whose first video is played, paused and scrolled away from as well.
+    private static func checkMediaStops(in controller: BrowserWindowController, sites: [URL]) async -> [String: Any] {
+        let state = controller.state
+        var result: [String: Any] = [:]
+        func until(_ seconds: Double, _ done: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !done(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            return done()
+        }
+        func run(_ script: String, in tab: Tab) async -> String {
+            do { return try await tab.webView?.callAsyncJavaScript(script, contentWorld: .page).map { "\($0)" } ?? "none" } catch { return "threw: \(error)" }
+        }
+        let make = "const a = window.a = document.createElement('audio'); a.src = tone(60, 330); a.volume = 0.05;"
+        let shadow = "const h = document.createElement('div'); document.body.append(h); const root = h.attachShadow({ mode: 'open' });"
+        func frame(_ host: String) -> String {
+            "const f = window.f = document.createElement('iframe'); f.allow = 'autoplay'; f.src = 'http://\(host):8765/media.html'; const loaded = new Promise((r) => f.onload = r); document.body.append(f); await loaded; const answer = new Promise((r) => addEventListener('message', (e) => r(e.data), { once: true })); f.contentWindow.postMessage('play', '*'); const said = await answer; if (said !== 'playing') return said;"
+        }
+        let cases: [(String, start: String, stop: String)] = [
+            ("in the page, paused", "\(make) document.body.append(a); await a.play();", "a.pause()"),
+            ("in the page, removed", "\(make) document.body.append(a); await a.play();", "a.remove()"),
+            ("in the page, reset", "\(make) document.body.append(a); await a.play();", "a.removeAttribute('src'); a.load()"),
+            ("not in the page, reset", "\(make) await a.play();", "a.removeAttribute('src'); a.load()"),
+            ("in a component, paused", "\(make) \(shadow) root.append(a); await a.play();", "a.pause()"),
+            ("in a component, removed", "\(make) \(shadow) root.append(a); await a.play();", "a.getRootNode().host.remove()"),
+            ("moved into a component, paused", "\(make) document.body.append(a); await a.play(); \(shadow) root.append(a); await a.play();", "a.pause()"),
+            ("in a component, unmuted later", "\(make) \(shadow) a.muted = true; a.autoplay = true; root.append(a); await new Promise((r) => a.addEventListener('playing', r)); a.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })); a.muted = false;", "a.pause()"),
+            ("in a frame, removed", frame("localhost"), "window.f.remove()"),
+            ("in another site's frame, removed", frame("127.0.0.1"), "window.f.remove()"),
+        ]
+        for (name, start, stop) in cases {
+            let tab = state.newTab(url: URL(string: "http://localhost:8765/media.html")!)
+            await waitForLoad(tab)
+            let started = await run(start + " return 'ok'", in: tab)
+            let shown = await until(5) { tab.media?.isPlaying == true }
+            let stopped = await run(stop + "; return 'ok'", in: tab)
+            let followed = await until(2) { tab.media?.isPlaying != true }
+            result[name] = "\(shown && followed ? "PASS" : "FAIL") row=\(shown) stopped=\(followed)" + (started == "ok" && stopped == "ok" ? "" : " \(started) \(stopped)")
+            state.close(tab)
+        }
+        for site in sites {
+            let tab = state.newTab(url: site)
+            await waitForLoad(tab)
+            try? await Task.sleep(for: .seconds(3))
+            var steps: [String] = []
+            func note(_ step: String) async {
+                let page = await run("""
+                    const v = window.__v; if (!v) return 'no video';
+                    return JSON.stringify({ paused: v.paused, muted: v.muted, time: +v.currentTime.toFixed(1), connected: v.isConnected, src: v.currentSrc.slice(0, 40), all: window.__videos().map((x) => (x === v ? '*' : '') + (x.paused ? 'paused' : 'playing') + (x.muted ? ' muted' : '')) });
+                    """, in: tab)
+                steps.append("\(step): row=\(tab.media.map { $0.isPlaying ? "playing" : "stopped" } ?? "none") page=\(page)")
+            }
+            steps.append(await run("""
+                window.__videos = () => { const out = []; const walk = (r) => { for (const e of r.querySelectorAll('*')) { if (e instanceof HTMLVideoElement) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(document); return out; };
+                for (let i = 0; i < 20 && !window.__videos().length; i++) { scrollBy(0, 600); await new Promise((r) => setTimeout(r, 500)); }
+                const v = window.__v = window.__videos()[0]; if (!v) return document.title + ': no video';
+                v.scrollIntoView({ block: 'center' }); await new Promise((r) => setTimeout(r, 1500));
+                const root = v.getRootNode();
+                v.volume = 0.01; v.muted = false; if (v.paused) v.play().catch(() => 0);
+                return `${location.href.split('?')[0]} video in ${root.host ? root.host.tagName : 'document'}`;
+                """, in: tab))
+            _ = await until(8) { tab.media?.isPlaying == true }; await note("playing")
+            _ = await run("window.__v.pause(); return 0", in: tab)
+            _ = await until(2) { tab.media?.isPlaying != true }; await note("paused")
+            _ = await run("window.__v.play().catch(() => 0); return 0", in: tab)
+            _ = await until(4) { tab.media?.isPlaying == true }; await note("again")
+            _ = await run("scrollBy(0, 4000); return 0", in: tab)
+            _ = await until(4) { tab.media?.isPlaying != true }; await note("scrolled away")
+            result[site.absoluteString] = steps
+            state.close(tab)
+        }
+        return result
     }
 
     /// The media row's full screen button on each page's first video, in a private window (so nothing

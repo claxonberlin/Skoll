@@ -75,11 +75,12 @@ enum MainMenu {
             $0.addItem(target.item("Clear History…", "", #selector(MenuTarget.clearHistory)))
         }
 
-        // Bookmarks: Open and Add, then the favorites and folders (rebuilt as the menu opens).
+        // Bookmarks: Open, Add and Favourite, then the favorites and folders (rebuilt as the menu opens).
         main.addSubmenu("Bookmarks") {
             $0.addItem(target.item("Open Bookmarks", "B", #selector(MenuTarget.showBookmarks)))
             $0.addItem(.separator())
             $0.addItem(target.item("Add Bookmark", "d", #selector(MenuTarget.toggleBookmark)))
+            $0.addItem(target.item("Add to Favourites", "", #selector(MenuTarget.toggleFavorite)))
             $0.delegate = BookmarksMenu.shared
         }
 
@@ -214,6 +215,18 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
         }
     }
 
+    /// Puts the page in Favourites, bookmarked or not; a favourite goes back to Unsorted, as on the
+    /// Bookmarks page.
+    @objc func toggleFavorite() {
+        guard let tab = state?.activeTab, let url = tab.webView?.url ?? tab.url, tab.internalPage == nil else { return }
+        if let existing = Bookmarks.shared.item(for: url) {
+            let folder = existing.folder == Bookmarks.favoritesID ? Bookmarks.unsortedID : Bookmarks.favoritesID
+            Bookmarks.shared.update(existing.id, folder: folder, before: .some(nil))
+        } else {
+            Bookmarks.shared.add(title: tab.title, url: url.absoluteString, folder: Bookmarks.favoritesID)
+        }
+    }
+
     @objc func openBookmark(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL, let state else { return }
         if let tab = state.activeTab, tab.internalPage == nil || tab.showsNewTabPage { state.open(url, in: tab) } else { state.newTab(url: url) }
@@ -286,6 +299,13 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
 
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleFavorite) {
+            let tab = state?.activeTab
+            let url = tab?.webView?.url ?? tab?.url
+            let isFavorite = Bookmarks.shared.item(for: url)?.folder == Bookmarks.favoritesID
+            item.title = isFavorite ? "Remove from Favourites" : "Add to Favourites"
+            return url != nil && tab?.internalPage == nil
+        }
         if item.action == #selector(toggleBookmark) {
             let tab = state?.activeTab
             let url = tab?.webView?.url ?? tab?.url
@@ -323,10 +343,10 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
     }
 }
 
-/// The Bookmarks menu below its fixed items (Open, a divider, Add): Favorites, then a submenu per folder.
+/// The Bookmarks menu below its fixed items (Open, a divider, Add, Add to Favourites): Favorites, then a submenu per folder.
 final class BookmarksMenu: NSObject, NSMenuDelegate {
     static let shared = BookmarksMenu()
-    private static let fixedItems = 3
+    private static let fixedItems = 4
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         while menu.items.count > Self.fixedItems { menu.removeItem(at: Self.fixedItems) }

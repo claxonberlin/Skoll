@@ -226,8 +226,7 @@ private struct GeneralSettings: View {
             Section {
                 LabeledContent("Default browser") {
                     if isDefault {
-                        Label("Skoll is your default browser", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        Text("Skoll")
                     } else {
                         // macOS asks the user to confirm before it changes the default browser.
                         Button("Make Default") { Task { isDefault = await DefaultBrowser.make() } }
@@ -328,11 +327,9 @@ private struct AppearanceSettings: View {
                 Picker("Mode", selection: Binding { mode } set: { Appearance.set($0) }) {
                     ForEach(Appearance.modes, id: \.1) { Text($0.0).tag($0.1) }
                 }
-                .pickerStyle(.segmented)
                 Picker("Sidebar", selection: Binding { sidebarSize } set: { SidebarSize.set($0) }) {
                     ForEach(SidebarSize.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
             }
             Section {
                 Picker("Style", selection: style) {
@@ -360,7 +357,6 @@ private struct AppearanceSettings: View {
                     Picker("Favicon Tint", selection: $faviconTint) {
                         ForEach(FaviconTint.Level.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
                     .help("How much of the gradient’s colour the sidebar’s favicons take on")
                 }
             } header: {
@@ -403,7 +399,8 @@ private struct TabsSettings: View {
     }
 }
 
-/// One of an appearance's Grain Gradients or Solid Colours, picked from swatches.
+/// One of an appearance's Grain Gradients or Solid Colours, picked from a row of round swatches with
+/// the chosen one's name below, like the accent colour in System Settings.
 private struct SwatchPicker: View {
     struct Option {
         let name: String
@@ -415,30 +412,38 @@ private struct SwatchPicker: View {
     let options: [Option]
     @Binding var selection: Int
 
+    private static let size: CGFloat = 20
+    /// Between a swatch and its selection ring, and the ring's own width.
+    private static let ringGap: CGFloat = 2, ringWidth: CGFloat = 2
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent(title, value: options.indices.contains(selection) ? options[selection].name : "")
-            HStack(spacing: 0) {
-                ForEach(options.indices, id: \.self) { index in
-                    if index > 0 { Spacer(minLength: 0).frame(maxWidth: 6) }
-                    swatch(index)
+        LabeledContent(title) {
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 2) {
+                    ForEach(options.indices, id: \.self) { swatch($0) }
                 }
+                // The last swatch, not its ring, lines up with the other rows' controls.
+                .padding(.trailing, -(Self.ringGap + Self.ringWidth))
+                Text(options.indices.contains(selection) ? options[selection].name : "")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
+            // The form puts the title at the top of the row: this brings the swatches level with it.
+            .padding(.top, -5.5)
         }
     }
 
     private func swatch(_ index: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        return Button { selection = index } label: {
-            shape
+        Button { selection = index } label: {
+            Circle()
                 .fill(LinearGradient(colors: options[index].colors.map(Self.color),
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                .strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5)
-                .frame(width: 30, height: 30)
-                .padding(3)
+                .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
+                .frame(width: Self.size, height: Self.size)
+                .padding(Self.ringGap + Self.ringWidth)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: Self.ringWidth)
                         .opacity(index == selection ? 1 : 0)
                 }
                 .contentShape(Rectangle())
@@ -467,7 +472,7 @@ private struct ExtensionsSettings: View {
                     Toggle(isOn: Binding(
                         get: { installed.isOn(entry.id) || asking == entry.id },
                         set: { set($0, entry.id) })) {
-                        HStack(spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
                             Group {
                                 if let icon = entry.icon(Tokens.Icon.large) {
                                     Image(nsImage: icon)
@@ -480,14 +485,14 @@ private struct ExtensionsSettings: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                                     Text(entry.name)
                                     if let version = entry.webExtension.displayVersion {
-                                        Text(version).font(.callout).foregroundStyle(.tertiary)
+                                        Text(version).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                 }
                                 Group {
                                     if let about = entry.webExtension.displayDescription, !about.isEmpty { Text(about) }
                                     Text(entry.access)
                                 }
-                                .font(.callout)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             }

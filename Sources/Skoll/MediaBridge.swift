@@ -16,6 +16,9 @@ struct MediaState: Equatable {
     var canFullScreen = false
     var isFullScreen = false
 
+    /// The frame it plays in, as its script calls itself.
+    var source: String?
+
     var canSeek: Bool { duration > 0 }
 
     /// Extrapolates between the page's ~4 Hz updates so the scrubber moves smoothly.
@@ -59,6 +62,14 @@ enum MediaBridge {
       if (proto.play.__skoll) return;
       const play = proto.play;
       const announce = (el) => {
+        // In a component (shadow root), a related target is replaced by the component itself: send
+        // the event through the element instead, whose path leads back to it.
+        try {
+          if (el.getRootNode() instanceof ShadowRoot && el.isConnected) {
+            el.dispatchEvent(new Event("skoll-media-element", { composed: true }));
+            return;
+          }
+        } catch (e) {}
         try { document.dispatchEvent(new MouseEvent("skoll-media-element", { relatedTarget: el })); } catch (e) {}
       };
       const patched = function () { announce(this); return play.apply(this, arguments); };
@@ -104,6 +115,7 @@ enum MediaBridge {
       if (window.__skollMedia) return;
       let current = null;
       let lastSent = 0;
+      const source = Math.random().toString(36).slice(2);   // this frame
       // Which Media Session skip actions the page has registered (announced by the page hook).
       const skip = { previoustrack: false, nexttrack: false };
       for (const action of Object.keys(skip)) {
@@ -153,6 +165,7 @@ enum MediaBridge {
             duration: Number.isFinite(m.duration) ? m.duration : 0,
             rate: m.playbackRate || 1,
             event: type,
+            source,
             previous: skip.previoustrack,
             next: skip.nexttrack,
             canFullScreen: canFullScreen(m),
@@ -161,10 +174,30 @@ enum MediaBridge {
         } catch (e) {}
       };
 
+      // The media is gone for good, not just stopped: taken off the page, or left without a source.
+      // Checked a moment later, since players also do this on the way to the next video.
+      const inPage = new WeakSet();   // seen in the page, unlike sound from `new Audio()`
+      const dropIfGone = (m) => setTimeout(() => {
+        if (m !== current || !m.paused) return;
+        if (m.networkState === HTMLMediaElement.NETWORK_EMPTY || (inPage.has(m) && !m.isConnected)) drop();
+      }, 1000);
+      const drop = () => {
+        if (!current) return;
+        current = null;
+        try { webkit.messageHandlers.skollMedia.postMessage({ gone: true, source }); } catch (e) {}
+      };
+      // A frame taken off the page takes its media along.
+      addEventListener("pagehide", drop);
+
+      let handled = null;
       const onEvent = (e) => {
         const m = e.target;
-        if (!(m instanceof HTMLMediaElement)) return;
+        if (!(m instanceof HTMLMediaElement) || e === handled) return;
+        handled = e;   // it comes by the document or component, and the element itself
+        watch(m);
+        if (m.isConnected) inPage.add(m);
         track(m);
+        if (m === current && (e.type === "pause" || e.type === "emptied")) dropIfGone(m);
         // The qualifying element making sound becomes current (timeupdate, ~4 Hz while playing,
         // re-checks short and live media until it has played long enough).
         if (m !== current && audible(m) && qualifies(m)) current = m;
@@ -205,22 +238,28 @@ enum MediaBridge {
         video.controls = controls;
       });
 
-      const types = ["play", "playing", "pause", "ended", "volumechange", "durationchange",
+      const types = ["play", "playing", "pause", "ended", "emptied", "volumechange", "durationchange",
                      "seeked", "loadedmetadata", "ratechange", "timeupdate", "resize"];
       for (const type of types) {
         document.addEventListener(type, onEvent, true);   // media events don't bubble; capture them
       }
 
-      // Elements whose events don't reach the document (e.g. `new Audio()`), announced by the
-      // page-world hook: listen on the element itself.
+      // Also listen on each element itself: the document never hears from media that isn't in it
+      // (`new Audio()`), sits in a component, or was just taken off the page while playing.
       const watched = new WeakSet();
+      const watch = (target, capture = false) => {
+        if (watched.has(target)) return;
+        watched.add(target);
+        for (const type of types) target.addEventListener(type, onEvent, capture);
+      };
+      // Announced by the page-world hook.
       document.addEventListener("skoll-media-element", (e) => {
-        const m = e.relatedTarget;
-        // Skip elements in the document itself (the document listeners see those); keep detached
-        // ones and ones inside shadow roots, whose events never reach the document.
-        if (!(m instanceof HTMLMediaElement) || watched.has(m) || m.getRootNode() === document) return;
-        watched.add(m);
-        for (const type of types) m.addEventListener(type, onEvent);
+        const m = e.relatedTarget ?? e.composedPath()[0];
+        if (m instanceof HTMLMediaElement) watch(m);
+      }, true);
+      // Media in a component that started by itself, muted: a click on the player may unmute it.
+      document.addEventListener("click", (e) => {
+        for (const node of e.composedPath()) if (node instanceof ShadowRoot) watch(node, true);
       }, true);
 
       window.__skollMedia = {
@@ -269,6 +308,11 @@ private final class MediaMessageRouter: NSObject, WKScriptMessageHandler {
               let tab = Browser.shared.windowControllers.lazy
                 .flatMap({ $0.state.tabs }).first(where: { $0.webView === webView })
         else { return }
+        if body["gone"] as? Bool == true {
+            // Unless another frame's media took over since.
+            if tab.media?.source == body["source"] as? String { tab.media = nil }
+            return
+        }
         let playing = body["playing"] as? Bool ?? false
         // Playback starting again means the media belongs to the page that's showing now.
         if let event = body["event"] as? String, event == "play" || event == "playing" {
@@ -289,7 +333,8 @@ private final class MediaMessageRouter: NSObject, WKScriptMessageHandler {
             canGoPrevious: body["previous"] as? Bool ?? false,
             canGoNext: body["next"] as? Bool ?? false,
             canFullScreen: body["canFullScreen"] as? Bool ?? false,
-            isFullScreen: body["fullScreen"] as? Bool ?? false
+            isFullScreen: body["fullScreen"] as? Bool ?? false,
+            source: body["source"] as? String
         )
     }
 }
