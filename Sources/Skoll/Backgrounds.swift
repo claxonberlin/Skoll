@@ -135,10 +135,7 @@ final class Backgrounds {
     /// drawn (a moment, once), the page shows the window's material and asks again.
     private func grain(dark: Bool) -> [String: Any] {
         let period = Self.frequency.now()
-        let seed = period.index + skipped
-        let index = Self.gradientRotates
-            ? ((seed &* 7) % GrainGradients.count + GrainGradients.count) % GrainGradients.count
-            : min(max(UserDefaults.standard.integer(forKey: Self.gradientKey(dark: dark)), 0), GrainGradients.count - 1)
+        let index = grainIndex(dark: dark, period: period.index)
         let file = GrainGradients.fileName(dark: dark, index: index)
         let palette = (dark ? GrainGradients.dark : GrainGradients.light)[index]
         guard FileManager.default.fileExists(atPath: Self.directory.appending(path: file).path) else {
@@ -147,6 +144,19 @@ final class Backgrounds {
         }
         return ["kind": "picture", "url": "/_background/grain/\(file)", "title": palette.name, "grain": true,
                 "next": max(period.end.timeIntervalSinceNow, 0)]
+    }
+
+    private func grainIndex(dark: Bool, period: Int) -> Int {
+        let seed = period + skipped
+        return Self.gradientRotates
+            ? ((seed &* 7) % GrainGradients.count + GrainGradients.count) % GrainGradients.count
+            : min(max(UserDefaults.standard.integer(forKey: Self.gradientKey(dark: dark)), 0), GrainGradients.count - 1)
+    }
+
+    /// What site icons are drawn in over the current Grain Gradient.
+    func iconInk(dark: Bool) -> NSColor {
+        let index = grainIndex(dark: dark, period: Self.frequency.now().index)
+        return FaviconTint.ink(for: (dark ? GrainGradients.dark : GrainGradients.light)[index], dark: dark)
     }
 
     /// Draws all 24 (the ones not drawn yet) off the main thread, and clears out older versions.

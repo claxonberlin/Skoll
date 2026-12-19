@@ -100,6 +100,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         rootView.windowBackdrop.show(image, color: color, grain: grain)
         rootView.windowBackdrop.isHidden = image == nil && color == nil
         rootView.content.translucentNewTab = true
+        // Site icons take the gradient's colour, changing along with it.
+        let ink = image != nil && grain ? Backgrounds.shared.iconInk(dark: Appearance.isDark) : nil
+        if ink != state.iconInk { withAnimation(.easeInOut(duration: 0.9)) { state.iconInk = ink } }
     }
 
     private var hasBackdrop = false

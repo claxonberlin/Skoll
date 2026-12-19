@@ -290,6 +290,7 @@ private struct AppearanceSettings: View {
     @AppStorage(Backgrounds.frequencyKey) private var frequency = Backgrounds.Frequency.hourly
     @AppStorage(Backgrounds.gradientKey(dark: false)) private var gradientLight = 0
     @AppStorage(Backgrounds.gradientKey(dark: true)) private var gradientDark = 0
+    @AppStorage(FaviconTint.Level.key) private var faviconTint = FaviconTint.Level.slightly
     @AppStorage(Backgrounds.solidKey(dark: false)) private var solidLight = 0
     @AppStorage(Backgrounds.solidKey(dark: true)) private var solidDark = 0
 
@@ -354,6 +355,13 @@ private struct AppearanceSettings: View {
                     SwatchPicker(title: "In dark mode", options: SolidColors.dark.map { .init(name: $0.name, colors: [$0.color]) }, selection: $solidDark)
                 case .system, .translucent:
                     EmptyView()
+                }
+                if provider == .grain {
+                    Picker("Favicon Tint", selection: $faviconTint) {
+                        ForEach(FaviconTint.Level.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .help("How much of the gradient’s colour the sidebar’s favicons take on")
                 }
             } header: {
                 Text("Background")

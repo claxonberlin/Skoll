@@ -832,14 +832,11 @@ private struct SuggestionRow: View {
         HStack(spacing: 8) {
             Group {
                 if let icon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .clipShape(.rect(cornerRadius: 3, style: .continuous))
+                    SiteIcon(image: icon)
                 } else {
                     Image(systemName: "globe")
                         .font(.system(size: Tokens.Icon.small))
-                        .foregroundStyle(.secondary)
+                        .siteSymbolStyle()
                 }
             }
             .frame(width: Tokens.faviconSize, height: Tokens.faviconSize)
@@ -1351,14 +1348,11 @@ private struct FavoriteRow: View {
             HStack(spacing: 0) {
                 Group {
                     if let icon {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .interpolation(.high)
-                            .clipShape(.rect(cornerRadius: 3, style: .continuous))
+                        SiteIcon(image: icon)
                     } else {
                         Image(systemName: "globe")
                             .font(.system(size: Tokens.Icon.mini))
-                            .foregroundStyle(.secondary)
+                            .siteSymbolStyle()
                     }
                 }
                 .frame(width: Tokens.faviconSize - 2, height: Tokens.faviconSize - 2)
@@ -1785,13 +1779,9 @@ private struct Favicon: View {
         } else if let page = tab.internalPage, page != .newTab {
             Image(systemName: page.symbol)
                 .font(.system(size: Tokens.Icon.mini, weight: .medium))
-                .foregroundStyle(.secondary)
+                .siteSymbolStyle()
         } else if let image = tab.favicon {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 3, style: .continuous))
+            SiteIcon(image: image)
         } else if tab.showsNewTabPage {
             // A new tab is a place to search from, also when Back brought it there.
             Image(systemName: "magnifyingglass")
@@ -1800,7 +1790,7 @@ private struct Favicon: View {
         } else {
             Image(systemName: "globe")
                 .font(.system(size: Tokens.Icon.small, weight: .regular))
-                .foregroundStyle(.secondary)
+                .siteSymbolStyle()
         }
     }
 }

@@ -15,6 +15,9 @@ final class WindowState: NSObject {
 
     @ObservationIgnored weak var controller: BrowserWindowController?
 
+    /// What site icons are drawn in over a Grain Gradient (see `FaviconTint`); nil over other backgrounds.
+    var iconInk: NSColor?
+
     /// The window's one New Tab page. It isn't in `tabs`: the sidebar draws it at the end of the
     /// list (or the top, in Settings), as the New Tab button while in the background and as a tab
     /// with the address field when shown. Going anywhere from it opens a regular tab; it stays, blank.
